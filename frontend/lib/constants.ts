@@ -31,8 +31,8 @@ export const INTERRUPTED_BEFORE_PROSE =
  * **The map has to cover every id, not the ones that happen to show up in a trace.** An unmapped
  * tool does not render blank — it renders its own de-underscored id, which reads as prose and
  * therefore hides in a list beside real prose. `get_championship_standings` sat unmapped through a
- * whole phase for exactly that reason, even though it is in `DEFAULT_TOOLS` in
- * `backend/agent/prompts.py` and so runs on every briefing whose planner call fails. The list the
+ * whole phase for exactly that reason, even though it is in `BRIEFING_TOOLS` in
+ * `backend/agent/prompts.py` and so runs on every briefing. The list the
  * map is checked against lives in `tests/tool-trace.test.tsx`, spelled out from `backend/tools/`
  * rather than derived from these keys — a map checked against itself cannot fail.
  *

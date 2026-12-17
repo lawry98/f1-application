@@ -7,6 +7,21 @@ data: {"name": "Monaco Grand Prix", "year": 2025, "round": 3, "circuit_id": "mon
 event: status
 data: {"step": "planning", "message": "Planning data gathering..."}
 
+event: tool_plan
+data: {"tools": ["get_track_info", "search_f1_news"]}
+
+event: status
+data: {"step": "gathering", "message": "Gathering race data..."}
+
+event: tool_result
+data: {"tool": "get_track_info", "success": true, "cached": false}
+
+event: tool_result
+data: {"tool": "search_f1_news", "success": false, "cached": false}
+
+event: status
+data: {"step": "synthesizing", "message": "Generating briefing..."}
+
 event: error
 data: {"message": "Today's briefing budget is used up. Please try again once it resets.", "code": "daily_cap", "retry_after_seconds": 75600, "limit": 100}
 

@@ -177,14 +177,13 @@ INPUT ("Monaco GP 2025")
         ├────────────► END   (resolution failed)
         ▼
 ┌───────────────┐
-│   PLANNER     │  Pick tools; a past race drops weather and news
+│   PLANNER     │  Fixed tool list; a past race drops weather and news
 └───────┬───────┘
         │
         ▼
 ┌───────────────┐
 │ TOOL EXECUTOR │  Execute tools in parallel:
 │               │  - get_track_info             (FastF1)
-│               │  - get_recent_race_results    (OpenF1; FastF1 before 2023)
 │               │  - get_driver_form            (every driver, last 5 GPs; OpenF1; FastF1 before 2023)
 │               │  - get_recent_top_finishers   (OpenF1; FastF1 before 2023)
 │               │  - get_championship_standings (OpenF1, 2023 onward)
@@ -242,7 +241,7 @@ uvicorn main:app --reload --port 8000   # Dev server
 ruff check .                             # Lint
 ruff format .                            # Format
 pytest                                   # Tests (no network; ~7s)
-python scripts/capture_briefing_example.py --query "Singapore Grand Prix"   # Capture a saved example (live; 2 Gemini requests)
+python scripts/capture_briefing_example.py --query "Singapore Grand Prix"   # Capture a saved example (live; 1 Gemini request)
 ```
 
 Tests live in `backend/tests/` and never touch the network — every external boundary is
@@ -309,8 +308,8 @@ dominates the wall clock.
 
 ### Cost guard and deploying
 
-Every briefing is two to four Gemini calls (the planner's two attempts, the synthesizer's one
-503 retry), so the briefing stream sits behind an admission guard
+Every briefing is one Gemini call, two if a 503 is retried, so the briefing stream sits
+behind an admission guard
 (`backend/api/guard.py`). Before any work starts it checks, in order:
 
 | Check | Default | Refusal |
@@ -325,9 +324,10 @@ run ends on `error {"code": "daily_cap", ...}` and the guard refuses as `daily_c
 reset at midnight Pacific time. An admitted run is stopped at
 `BRIEFING_DEADLINE_SECONDS` (90): the tool fan-out and the synthesizer stop spending, prose
 already written is served as a truncated briefing, and with none the stream ends with
-`error {"code": "deadline"}`. Gemini calls themselves time out per read: the planner's at 15s
-with one retry, the synthesizer's at 30s with one retry for a 503 only, taken only while the run
-has time for another read — the arithmetic is in `backend/config.py`.
+`error {"code": "deadline"}`. The synthesizer's Gemini call waits for as long as the run has
+left, with one retry for a 503 only, taken only while at least 30s would remain — the
+arithmetic is in `backend/config.py`, the reasoning in
+[ADR-0006](docs/adr/0006-drop-the-llm-planner.md).
 
 Deploying it, on any host (this repo's own Fly and Vercel setup is under
 [Deployment](#deployment)):
@@ -412,7 +412,7 @@ make itself. The keys go from a `backend/.env` straight into `fly secrets import
 straight into `gh secret set`; neither is shown or saved. It keeps only the app name and the
 Vercel origin, in the gitignored `.env.deploy.local`, so a re-run picks up where the last one
 stopped. If either name was taken, it rewrites `fly.toml` and holds the token back until that
-change is merged. The last stage is optional: one real briefing, 2 Gemini calls (4 at most), to
+change is merged. The last stage is optional: one real briefing, 1 Gemini call (2 at most), to
 check that the stream arrives progressively and how much memory the machine used.
 
 Until the wizard has set the `FLY_API_TOKEN` repository secret, every "Deploy backend" run ends

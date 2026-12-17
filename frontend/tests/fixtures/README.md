@@ -22,8 +22,9 @@ shape of a repeat briefing for the same race — so the tool trace's cache marki
 bytes the route really serves. Standings is the longest id that is ever cached, which is why it is
 the one: a narrow-row test sees the worst case for a chip crowding the raw id.
 
-`quota-exhausted.sse` is a run whose planner met Gemini's spent daily quota: it ends after the
-resolver on an `error` event with `code: "daily_cap"`, the same body a refusal at admission sends.
+`quota-exhausted.sse` is a run whose synthesizer — its only Gemini call — met Gemini's spent daily
+quota: it ends after the tools, with no prose, on an `error` event with `code: "daily_cap"`, the
+same body a refusal at admission sends.
 Its guard runs on a fixed clock (`QUOTA_FIXTURE_NOW` in the script), so `retry_after_seconds` is
 the same 75600 on every regeneration.
 

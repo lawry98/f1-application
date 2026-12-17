@@ -38,7 +38,7 @@ interface BriefingLoaderProps {
   statusMessage: string;
   /** Tools that have returned so far, in arrival order. */
   tools: ToolResult[];
-  /** The tools the planner chose, in its order. Empty when the plan is unknown. */
+  /** The tools the run plans, in plan order. Empty when the plan is unknown. */
   toolPlan: string[];
   /** Epoch ms the current request began; the elapsed timer's baseline. */
   startedAt: number;

@@ -233,9 +233,9 @@ def spent_day() -> DailyQuotaExhaustedError:
     return DailyQuotaExhaustedError(resets_at=T0 + SECONDS_TO_GEMINI_RESET)
 
 
-def planner_finds_the_day_spent() -> FakeAgent:
-    """The common case: the planner is the run's first Gemini call, so it meets a spent day."""
-    return FakeAgent(steps=successful_steps()[:1], raises=spent_day(), raises_after=1)
+def synthesizer_finds_the_day_spent() -> FakeAgent:
+    """The synthesizer is the run's only Gemini call, so it meets a spent day, after the tools."""
+    return FakeAgent(steps=successful_steps()[:3], raises=spent_day(), raises_after=3)
 
 
 def test_a_spent_gemini_day_ends_the_stream_as_the_daily_cap_with_geminis_reset(
@@ -244,7 +244,7 @@ def test_a_spent_gemini_day_ends_the_stream_as_the_daily_cap_with_geminis_reset(
     """The guard's cap had room, but Gemini's quota ran out first. The reader is told what the
     guard's own refusal would tell them, timed to when Gemini's day comes back."""
     install_guard(daily_cap=8)
-    install_agent(planner_finds_the_day_spent())
+    install_agent(synthesizer_finds_the_day_spent())
 
     events = parse_sse(stream(client).text)
 
@@ -263,7 +263,7 @@ def test_after_a_spent_gemini_day_the_next_request_is_refused_before_the_agent(
     client, install_guard, install_agent
 ):
     install_guard(daily_cap=8)
-    agent = install_agent(planner_finds_the_day_spent())
+    agent = install_agent(synthesizer_finds_the_day_spent())
     stream(client)
 
     response = stream(client)
@@ -282,7 +282,7 @@ def test_briefings_are_admitted_again_once_geminis_day_comes_back(
 ):
     clock = FakeClock(T0)
     install_guard(clock, daily_cap=8)
-    install_agent(planner_finds_the_day_spent())
+    install_agent(synthesizer_finds_the_day_spent())
     stream(client)
     install_agent(steps=successful_steps(), deltas=successful_deltas())
 
@@ -304,7 +304,7 @@ def test_a_spent_day_wins_over_a_passed_deadline(client, install_guard, install_
 
 def test_a_spent_day_is_logged_as_its_own_outcome(client, install_guard, install_agent, caplog):
     install_guard()
-    install_agent(planner_finds_the_day_spent())
+    install_agent(synthesizer_finds_the_day_spent())
 
     with caplog.at_level(logging.INFO, logger="api.routes"):
         stream(client)

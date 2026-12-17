@@ -95,7 +95,8 @@ for CI, which is safe only while `main` changes through pull requests.
   bill. `BRIEFING_DAILY_CAP=8` caps briefings, not calls: at the usual two calls a briefing that is
   16 of the roughly 20 a day, and local work gets what is left, but a briefing can take four (the
   planner's two attempts, the synthesizer's one 503 retry), so the worst case is 32, and the
-  quota, not the cap, is what stops it.
+  quota, not the cap, is what stops it. (Since [ADR-0006](0006-drop-the-llm-planner.md), a briefing
+  makes one call and at most two, with the 503 retry.)
 
 ## What we accepted
 

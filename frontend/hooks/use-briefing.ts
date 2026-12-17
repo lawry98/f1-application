@@ -61,7 +61,7 @@ export interface BriefingState {
    */
   interrupted: boolean;
   toolTrace: ToolResult[];
-  /** The tools the planner chose, in its order. Empty until the `tool_plan` event lands. */
+  /** The tools the run plans, in plan order. Empty until the `tool_plan` event lands. */
   toolPlan: string[];
   error: string;
   statusMessage: string;

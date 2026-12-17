@@ -81,3 +81,10 @@ write. The route ends the stream on an `error` event with the cost guard's `dail
 closes the guard until Gemini's reset, midnight Pacific time. Every other planner failure, a
 per-minute 429 included, still falls back to `DEFAULT_TOOLS`. Truncation is unchanged: a spent day
 after the first Delta is a truncated briefing like any other failure there.
+
+## Amended 2026-12-17: the planner makes no LLM call
+
+[ADR-0006](0006-drop-the-llm-planner.md) removed the planner's Gemini call, so the synthesizer is
+the only LLM-calling node and the planner-side degradation above no longer exists. Truncation is
+unchanged. A spent Gemini day is now found by the synthesizer before its first Delta and ends the
+run exactly as above, after the tools have run rather than before them.

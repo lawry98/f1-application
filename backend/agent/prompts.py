@@ -1,22 +1,3 @@
-PLANNER_PROMPT = """You are an F1 race weekend briefing planner. The race has already been identified:
-
-{race_context}
-
-Select which tools to run to gather data for the briefing. Every data tool answers as of the briefing's cutoff, never after it. Available tools:
-- get_track_info: This event's calendar details (Grand Prix, round, date, format) and its circuit's name, length and first Grand Prix
-- get_recent_top_finishers: Top-10 finishing order of the latest race held before the cutoff — one race, not cumulative standings
-- get_championship_standings: Driver and constructor tables counting only the sessions before the cutoff
-- get_circuit_winners: Winners at this circuit in the three seasons before this race's season
-- search_f1_news: Latest news about this race (upcoming races only)
-- get_race_weather: Forecast for each session of this race weekend, at the circuit (upcoming races only; published only within about 5 days of the weekend)
-- get_driver_form: Recent form for every driver: last 5 Grands Prix
-- get_recent_race_results: Top-10 of the latest race at this circuit before the cutoff
-
-Return ONLY a JSON array of tool names to run. Example:
-["get_track_info", "get_recent_top_finishers", "get_circuit_winners", "search_f1_news", "get_race_weather"]
-
-Do not include any other text, just the JSON array."""
-
 SYNTHESIZER_PROMPT = """You are an expert F1 analyst and journalist creating a race weekend briefing.
 
 Using the provided data, write an engaging and insightful briefing covering:
@@ -57,7 +38,10 @@ Tool Results:
 
 Generate the complete briefing now:"""
 
-DEFAULT_TOOLS = [
+# Every briefing gathers these, in this order (the loader's chips render in it). A race that has
+# been run drops the upcoming-only two in agent/graph.py. There used to be an LLM planner choosing
+# from these and get_recent_race_results; ADR-0006 records why it went.
+BRIEFING_TOOLS = [
     "get_track_info",
     "get_recent_top_finishers",
     "get_championship_standings",

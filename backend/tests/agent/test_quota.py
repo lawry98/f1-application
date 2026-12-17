@@ -46,8 +46,8 @@ def test_a_spent_daily_quota_is_one_resetting_at_the_next_pacific_midnight():
     assert error.resets_at == utc(2026, 10, 1, 7, 0)
 
 
-def test_the_planners_wrapped_error_is_read_through_its_cause():
-    """langchain wraps the planner's ClientError and leaves the stream's bare; both must read."""
+def test_a_wrapped_error_is_read_through_its_cause():
+    """langchain wraps an ``.invoke()``'s ClientError and leaves the stream's bare; both read."""
     assert daily_quota_error(wrapped(quota_429(GEMINI_DAILY_QUOTA))) is not None
 
 

@@ -54,8 +54,9 @@ LEASE_MARGIN_SECONDS = 60
 
 # How long past the deadline the route waits for the graph to notice its cancelled budget
 # before it stops waiting and ends the response itself. The fan-out notices within a poll and
-# the synthesizer at its next chunk; only a Gemini stream stalled mid-reply takes longer, and
-# that is bounded by SYNTHESIZER_TIMEOUT_SECONDS on the worker thread, not on the response.
+# the synthesizer at its next chunk; only a Gemini stream stalled mid-reply takes longer. Each of
+# its reads is bounded by the time the run had left when the stream opened, and the whole request
+# by Gemini's X-Server-Timeout, on the worker thread, not on the response.
 DEADLINE_GRACE_SECONDS = 5
 
 

@@ -24,65 +24,54 @@ LLM_MODEL: str = "gemini-3.6-flash"
 # Constants rather than env vars for the same reason LLM_MODEL is: they are sized against the
 # briefing deadline below, so changing one means redoing this arithmetic in a diff.
 #
-# What the two knobs really do, read from langchain-google-genai 4.3.2 and google-genai
-# 2.25.0-2.28.0 (backend/.venv/lib/python3.12/site-packages/):
-#   - `timeout` (seconds) becomes HttpOptions.timeout in ms (langchain_google_genai/
-#     chat_models.py, `_prepare_request` and `_build_request_config`), and google-genai turns it
-#     into two deadlines (google/genai/_api_client.py):
+# The synthesizer is the run's only Gemini call (ADR-0006). What its two knobs really do, read
+# from langchain-google-genai 4.3.2 and google-genai 2.25.0-2.34.0
+# (backend/.venv/lib/python3.12/site-packages/):
+#   - `timeout` (seconds) becomes HttpOptions.timeout in *whole* ms (langchain_google_genai/
+#     chat_models.py, `_prepare_request`: `int(timeout * 1000)`), and google-genai turns it into
+#     two deadlines (google/genai/_api_client.py):
 #       - Client side, an httpx per-request timeout (`_request_once`), applied to connect and to
-#         *each read*: for the planner's `.invoke()` it bounds the whole reply, for the
-#         synthesizer's `.stream()` the wait for the first chunk and every gap between chunks.
-#         The wait for the first byte is the model's thinking time.
+#         *each read*: for `.stream()`, the wait for the first chunk and every gap between
+#         chunks. The wait for the first byte is the model's thinking time.
 #       - Server side, `X-Server-Timeout: ceil(timeout)` (`_build_request`, streams included),
 #         which Gemini enforces on the *whole* request: with only `timeout=15`, every synthesis
 #         ended in `504 DEADLINE_EXCEEDED` exactly 15.0s after it started and was served
 #         truncated (measured 2026-10-01 and 02). The SDK sends its own only when the request
 #         has none, so agent/graph.py sends BRIEFING_DEADLINE_SECONDS: no single request
 #         outlives the run it serves, and that leaves the per-read timeout as the only short one.
+#     A timeout that rounds to 0 ms is *no* timeout (`get_timeout_in_seconds` tests it for
+#     truth), so agent/graph.py never passes one under a second.
 #     The cancel event (see agent/budget.py) is what ends a stream that is still producing.
 #   - `max_retries` is an *attempt* count, first request included: it becomes
 #     HttpRetryOptions(attempts=max_retries), which tenacity stops after (`retry_args` in
-#     _api_client.py). 2 means one retry. It covers opening the stream but not a stream that
-#     dies partway — that is ADR-0002's truncation path. The library default is 6.
-#   - The client is built with the planner's pair. The synthesizer passes its own to
-#     `.stream()`, which `_prepare_request` pops and uses for that request alone; the client's
-#     X-Server-Timeout header still goes out, so a call-time timeout moves only the per-read one.
-#   - The backoff between attempts is tenacity's wait_exponential_jitter with the SDK defaults
-#     (initial 1s, base 2, jitter up to 1s): at most 2s before the second attempt.
+#     _api_client.py). The library default is 6. It is 1 here: the SDK's retry repeats a
+#     ReadTimeout (`_HTTPX_TRANSIENT_EXC`) whatever `http_status_codes` says, and it never looks
+#     at the run's deadline. A stream that dies partway is ADR-0002's truncation path either way.
+#   - The client carries the deadline as its timeout, so no call can be built without one; the
+#     synthesizer passes its own to `.stream()`, which `_prepare_request` pops and uses for that
+#     request alone. The client's X-Server-Timeout header still goes out, so a call-time timeout
+#     moves only the per-read one.
 #
-# The synthesizer reads for 30s, and the SDK makes one attempt. Its first chunk waits on the
-# model thinking over every tool's data: 9.1s in one Singapore run, and in the next both 15s
-# attempts hit a ReadTimeout and the run ended on the error event with no prose (measured
-# 2026-10-02). Two 30s attempts would need 32 + 25 + 62 = 119s. The SDK's retry cannot be
-# narrowed to make room: it repeats a ReadTimeout (`_HTTPX_TRANSIENT_EXC`) whatever
-# `http_status_codes` says, and it never looks at the run's deadline.
+# The synthesizer reads for whatever the run has left. A fixed read failed when Gemini slowed:
+# its first chunk took 9.1s on 2026-10-02, when 30s was chosen, but 26.8s in one run on
+# 2026-12-17 and over 30s in the one before, which ended on the error event with most of its 90s
+# unspent. That day a 7-token prompt took 25.3s to its first byte, and a second over 60s.
 #
-# A 503 "high demand" is the exception, because it comes back in seconds (4.2s, measured
-# 2026-10-02). agent/graph.py's `_synthesis_stream` retries one itself, once, before the first
-# chunk, after SYNTHESIZER_RETRY_WAIT_SECONDS, and only while that wait plus a whole read still
-# fit the run's remaining time. With less left, the 503 ends the run on the error event.
+# A 503 "high demand" is the one failure retried, because it comes back in seconds (4.2s,
+# measured 2026-10-02). agent/graph.py's `_synthesis_stream` retries one itself, once, before
+# the first chunk, after SYNTHESIZER_RETRY_WAIT_SECONDS, and only while that wait still leaves
+# SYNTHESIZER_MIN_READ_SECONDS: a shorter read is shorter than the first chunks measured on
+# 2026-12-17, so it would most likely only spend another of the day's requests.
 #
-# Worst case, every attempt of every call timing out:
-#   planner             15 + 2 + 15                        = 32s, then DEFAULT_TOOLS
+# Worst case:
+#   resolver + planner  FastF1's schedule; no Gemini call  = ~0.2s
 #   tool fan-out        TOOL_FANOUT_TIMEOUT_SECONDS        = 25s, stragglers "timed out"
-#   synthesizer         30 to the first chunk              = 30s
-#                                                          = 87s <= the 90s default deadline
-# The 503 retry adds no term: it only runs when it fits. The server deadline adds none either:
-# it is the run's whole deadline, so the run ends first.
-# A normal run is ~25s end to end. tests/test_config.py re-does this sum from the constants.
-LLM_TIMEOUT_SECONDS: float = 15.0
-LLM_MAX_ATTEMPTS: int = 2
-LLM_RETRY_BACKOFF_MAX_SECONDS: float = 2.0
-SYNTHESIZER_TIMEOUT_SECONDS: float = 30.0
-SYNTHESIZER_MAX_ATTEMPTS: int = 1
+#   synthesizer         the rest of the run, at least      = 65s, never past the deadline
+# The server deadline adds no term: it is the run's whole deadline, so the run ends first.
+# tests/test_config.py checks that the fan-out's cap leaves a whole SYNTHESIZER_MIN_READ_SECONDS.
+LLM_MAX_ATTEMPTS: int = 1
+SYNTHESIZER_MIN_READ_SECONDS: float = 30.0
 SYNTHESIZER_RETRY_WAIT_SECONDS: float = 2.0
-
-# gemini-3.6-flash thinks before it sends its first byte, and that wait runs into the per-read
-# timeout above: the planner's first attempt once timed out at 15.04s, where its retry answered
-# in ~4.5s (measured 2026-10-02). The planner only picks tool names off a list, so low thinking
-# is enough. Passed per call, so it reaches the planner alone: the synthesizer writes the prose
-# and keeps the model's default.
-PLANNER_THINKING_LEVEL: str = "low"
 
 # How long the tool fan-out waits for its slowest tool before reporting it as timed out. FastF1
 # and Tavily set no network timeout of their own, so without this one hung tool held the whole

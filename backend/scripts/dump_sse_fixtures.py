@@ -84,9 +84,10 @@ def main() -> None:
     cached_steps[2]["tool_executor"]["tool_results"][0]["cached"] = True
     dump(FakeAgent(steps=cached_steps, deltas=successful_deltas()), "cached.sse")
 
-    # The planner met Gemini's spent daily quota: the run ends after the resolver on the
-    # daily-cap error event, the same body a refusal at admission sends. Last, because it closes
-    # the guard it runs against — a fresh one, at the stock limits, on the fixed clock above.
+    # The synthesizer, the run's only Gemini call, met Gemini's spent daily quota: the run ends
+    # after the tools, with no prose, on the daily-cap error event — the same body a refusal at
+    # admission sends. Last, because it closes the guard it runs against — a fresh one, at the
+    # stock limits, on the fixed clock above.
     routes_module.briefing_guard = AdmissionGuard(
         per_ip_per_hour=5,
         daily_cap=100,
@@ -96,7 +97,7 @@ def main() -> None:
     )
     spent = DailyQuotaExhaustedError(resets_at=next_quota_reset(QUOTA_FIXTURE_NOW))
     dump(
-        FakeAgent(steps=successful_steps()[:1], raises=spent, raises_after=1),
+        FakeAgent(steps=successful_steps()[:3], raises=spent, raises_after=3),
         "quota-exhausted.sse",
     )
 

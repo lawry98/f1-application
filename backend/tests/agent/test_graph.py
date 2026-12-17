@@ -1,11 +1,12 @@
 """Tests for the LangGraph workflow nodes and the routing between them.
 
-The LLM is replaced wholesale — every test that reaches planner or synthesizer
-monkeypatches ``agent.graph.llm``. No test here makes a network call.
+The LLM is replaced wholesale — every test that reaches the synthesizer monkeypatches
+``agent.graph.llm`` or the real client's transport. No test here makes a network call.
 """
 
 import json
 import logging
+import threading
 
 import httpx
 import pytest
@@ -15,8 +16,8 @@ from google.genai import errors as genai_errors
 from langgraph.graph import END, StateGraph
 
 from agent import graph as graph_module
+from agent.budget import RunBudget
 from agent.graph import (
-    _build_tool_args,
     _invoke_tool,
     planner_node,
     resolver_node,
@@ -24,13 +25,13 @@ from agent.graph import (
     synthesizer_node,
     tool_executor_node,
 )
-from agent.prompts import DEFAULT_TOOLS
+from agent.prompts import BRIEFING_TOOLS
 from agent.quota import DailyQuotaExhaustedError
 from agent.state import AgentState
-from config import BRIEFING_DEADLINE_SECONDS, LLM_TIMEOUT_SECONDS, SYNTHESIZER_TIMEOUT_SECONDS
+from config import BRIEFING_DEADLINE_SECONDS
 from tests.factories import (
     GEMINI_DAILY_QUOTA,
-    GEMINI_PER_MINUTE_QUOTA,
+    FakeClock,
     gemini_quota_body,
     make_llm,
     make_race_info,
@@ -65,7 +66,9 @@ def fake_llm(monkeypatch):
     return _install
 
 
-def run_synthesizer_streamed(state: dict | None = None) -> tuple[list[dict], dict]:
+def run_synthesizer_streamed(
+    state: dict | None = None, budget: RunBudget | None = None
+) -> tuple[list[dict], dict]:
     """Run ``synthesizer_node`` inside a one-node graph, streamed with ``custom`` mode.
 
     This is how every test that reaches the node drives it. ``get_stream_writer()`` needs
@@ -74,7 +77,8 @@ def run_synthesizer_streamed(state: dict | None = None) -> tuple[list[dict], dic
     exactly as the production graph does instead of doubling it.
 
     ``state`` defaults to a resolved race with one successful tool — enough to get past
-    the node's no-data short circuit, which is all most of these tests need.
+    the node's no-data short circuit, which is all most of these tests need. ``budget``, if
+    given, is handed to the node the way the route hands it one; without it the run has none.
 
     Returns the custom payloads in order, and the node's state update.
     """
@@ -89,9 +93,12 @@ def run_synthesizer_streamed(state: dict | None = None) -> tuple[list[dict], dic
     workflow.set_entry_point("synthesizer")
     workflow.add_edge("synthesizer", END)
 
+    config = {"configurable": {"budget": budget}} if budget is not None else None
     deltas: list[dict] = []
     update: dict = {}
-    for mode, payload in workflow.compile().stream(state, stream_mode=["updates", "custom"]):
+    for mode, payload in workflow.compile().stream(
+        state, config=config, stream_mode=["updates", "custom"]
+    ):
         if mode == "custom":
             deltas.append(payload)
         else:
@@ -148,8 +155,8 @@ def test_routing_treats_a_missing_step_as_non_error():
 def test_the_full_graph_ends_without_synthesising_when_resolution_fails(monkeypatch, fake_llm):
     """End-to-end proof of the same invariant, through the compiled graph.
 
-    The LLM is set to raise: if the planner or synthesizer were reached, this blows up
-    instead of returning cleanly.
+    The LLM is set to raise: if the synthesizer were reached, this blows up instead of
+    returning cleanly.
     """
     fake_llm(raises=AssertionError("LLM must not be reached after a resolution failure"))
     monkeypatch.setattr(
@@ -244,137 +251,37 @@ def test_resolver_handles_a_missing_query(monkeypatch):
 # ── Planner node ─────────────────────────────────────────────────────────────
 
 
-def test_planner_parses_a_bare_json_list(fake_llm):
-    fake_llm('["get_track_info", "search_f1_news"]')
-    result = planner_node(make_state(race_info=make_race_info()))
-    assert result["tasks"] == ["get_track_info", "search_f1_news"]
-    assert result["current_step"] == "gathering"
-
-
-def test_planner_strips_a_json_fenced_block(fake_llm):
-    """The model routinely wraps JSON in ```json fences; the node unwraps them."""
-    fake_llm('Here you go:\n```json\n["get_race_weather"]\n```\nHope that helps!')
-    assert planner_node(make_state(race_info=make_race_info()))["tasks"] == ["get_race_weather"]
-
-
-def test_planner_strips_a_bare_fenced_block(fake_llm):
-    fake_llm('```\n["get_race_weather"]\n```')
-    assert planner_node(make_state(race_info=make_race_info()))["tasks"] == ["get_race_weather"]
-
-
-def test_planner_tolerates_surrounding_whitespace(fake_llm):
-    fake_llm('\n\n  ["get_track_info"]  \n\n')
-    assert planner_node(make_state(race_info=make_race_info()))["tasks"] == ["get_track_info"]
-
-
-def test_planner_deduplicates_a_repeated_tool(fake_llm):
-    """A repeat would run the tool twice — a wasted, sometimes paid, call — and collide
-    two chips in the loading panel's footer, whose result lookup is keyed by tool name."""
-    fake_llm('["get_track_info", "search_f1_news", "get_track_info"]')
-    result = planner_node(make_state(race_info=make_race_info()))
-    assert result["tasks"] == ["get_track_info", "search_f1_news"]
-
-
-def test_planner_keeps_first_appearance_order_when_deduplicating(fake_llm):
-    """Pins that this is a dedupe, not a sort — a plain ``set`` would not reliably
-    preserve ``["b", "a"]`` here, and order now drives the footer's chip order."""
-    fake_llm('["b", "a", "b"]')
-    result = planner_node(make_state(race_info=make_race_info()))
-    assert result["tasks"] == ["b", "a"]
-
-
-def test_planner_leaves_a_repeat_free_plan_unchanged(fake_llm):
-    fake_llm('["get_track_info", "search_f1_news"]')
-    result = planner_node(make_state(race_info=make_race_info()))
-    assert result["tasks"] == ["get_track_info", "search_f1_news"]
-
-
-@pytest.mark.parametrize(
-    "content",
-    [
-        "not json at all",
-        "{}",  # valid JSON, wrong type
-        '{"tools": ["get_track_info"]}',  # object, not a list
-        "[1, 2, 3]",  # list, but not of strings
-        '["get_track_info", 7]',  # mixed
-        "",
-    ],
-)
-def test_planner_falls_back_to_default_tools_on_unusable_output(fake_llm, content):
-    """Any output the node cannot turn into a list of tool names degrades to the defaults."""
-    fake_llm(content)
-    result = planner_node(make_state(race_info=make_race_info()))
-    assert result["tasks"] == DEFAULT_TOOLS
-    assert result["current_step"] == "gathering"
-
-
-def test_planner_degrades_to_default_tools_when_the_llm_call_fails(fake_llm):
-    """An unreachable or rate-limited LLM must not take the whole briefing down.
-
-    This previously raised: ``llm.invoke`` sat outside the try, so a Gemini outage or
-    rate limit surfaced as an HTTP 500 even though the node has a perfectly good fallback
-    to DEFAULT_TOOLS. On a free-tier key a 429 is an expected part of normal operation
-    rather than a rare outage, so the planner now degrades the way the rest of the
-    pipeline does — the planner is an optimisation, not a prerequisite.
-    """
-    fake_llm(raises=RuntimeError("429 rate limit exceeded"))
-
+def test_an_upcoming_race_is_planned_with_every_briefing_tool():
     result = planner_node(make_state(race_info=make_race_info()))
 
-    assert result["tasks"] == DEFAULT_TOOLS
-    assert result["current_step"] == "gathering"
-
-
-def test_planner_logs_which_llm_failure_caused_the_fallback(fake_llm, caplog):
-    """A degraded planner must say *why*, or a persistent outage looks like normal operation.
-
-    The parse-failure path and the call-failure path log differently on purpose: one means
-    the model returned something unusable, the other means it was never reached.
-    """
-    fake_llm(raises=RuntimeError("429 rate limit exceeded"))
-
-    with caplog.at_level(logging.WARNING, logger="agent.graph"):
-        planner_node(make_state(race_info=make_race_info()))
-
-    assert "Planner LLM call failed" in caplog.text
-    assert "RuntimeError" in caplog.text
-    assert "429 rate limit exceeded" in caplog.text
+    assert result == {"tasks": BRIEFING_TOOLS, "current_step": "gathering"}
 
 
 PAST = {"is_upcoming": False, "as_of": "2026-06-05T11:30:00+00:00"}
 
 
-def test_a_past_race_plans_no_weather_or_news_whatever_the_planner_says(fake_llm):
+def test_a_past_race_plans_no_weather_or_news():
     """A forecast for a weekend that has been run, or today's news about it, would reach past
     the briefing's cutoff. The plan drops them before the plan is announced, so tool_plan,
-    the trace and the synthesizer all see the same list — not left to the LLM's judgement."""
-    fake_llm('["get_track_info", "get_race_weather", "search_f1_news", "get_driver_form"]')
-
-    result = planner_node(make_state(race_info=make_race_info(**PAST)))
-
-    assert result["tasks"] == ["get_track_info", "get_driver_form"]
-
-
-@pytest.mark.parametrize(
-    "llm_kwargs", [{"content": "not json"}, {"raises": RuntimeError("429")}], ids=["parse", "call"]
-)
-def test_a_past_race_drops_weather_and_news_from_the_default_tools_too(fake_llm, llm_kwargs):
-    fake_llm(**llm_kwargs)
-
+    the trace and the synthesizer all see the same list."""
     result = planner_node(make_state(race_info=make_race_info(**PAST)))
 
     assert result["tasks"] == [
-        tool for tool in DEFAULT_TOOLS if tool not in {"get_race_weather", "search_f1_news"}
+        tool for tool in BRIEFING_TOOLS if tool not in {"get_race_weather", "search_f1_news"}
     ]
     assert "get_championship_standings" in result["tasks"]
 
 
-def test_an_upcoming_race_keeps_weather_and_news(fake_llm):
-    fake_llm('["get_race_weather", "search_f1_news"]')
+def test_the_plan_names_each_tool_once():
+    """A repeat would run the tool twice — a wasted, sometimes paid, call — and collide two
+    chips in the loading panel's footer, whose result lookup is keyed by tool name."""
+    assert len(set(BRIEFING_TOOLS)) == len(BRIEFING_TOOLS)
 
-    result = planner_node(make_state(race_info=make_race_info()))
 
-    assert result["tasks"] == ["get_race_weather", "search_f1_news"]
+def test_every_planned_tool_is_a_registered_tool():
+    from agent.graph import all_tools
+
+    assert set(BRIEFING_TOOLS) <= {tool.name for tool in all_tools}
 
 
 # ── Tool argument dispatch ───────────────────────────────────────────────────
@@ -684,7 +591,7 @@ def test_tool_executor_runs_every_planned_tool(monkeypatch):
 
 
 def test_tool_executor_reports_an_unknown_tool_without_running_anything(monkeypatch):
-    """The planner is an LLM and can hallucinate a tool name that does not exist."""
+    """A plan naming a tool nobody registered gets an error result, not a crash."""
     monkeypatch.setattr(graph_module, "all_tools", [make_tool("get_track_info")])
 
     _, result = run_tool_executor_streamed(
@@ -882,12 +789,8 @@ def test_a_complete_synthesis_is_not_truncated(fake_llm):
 
 
 def test_synthesizer_returns_partial_prose_when_the_stream_dies_mid_iteration(fake_llm):
-    """Both LLM nodes degrade, but on different terms — and the difference is deliberate.
-
-    ``test_planner_degrades_to_default_tools_when_the_llm_call_fails`` pins the node one
-    step earlier degrading on every failure but a spent Gemini day, because ``DEFAULT_TOOLS``
-    is always there to fall back to. The synthesizer has no fallback prose, so it can only degrade once the
-    stream has produced some. See ADR-0002.
+    """The synthesizer has no fallback prose, so it can only degrade once the stream has
+    produced some. See ADR-0002.
     """
     fake_llm(chunks=["## Monaco\n\n", "Tight, slow, ", "unforgiv"], stream_raises_after=2)
 
@@ -956,10 +859,10 @@ def test_the_llm_client_is_built_with_a_timeout_and_a_bounded_attempt_count():
     a worker thread forever and a flaky one was paid for six times. ``max_retries`` is the
     SDK's *attempt* count, first request included — see the note in config.py.
     """
-    from config import LLM_MAX_ATTEMPTS, LLM_TIMEOUT_SECONDS
+    from config import LLM_MAX_ATTEMPTS
 
-    assert graph_module.llm.timeout == LLM_TIMEOUT_SECONDS
-    assert graph_module.llm.max_retries == LLM_MAX_ATTEMPTS
+    assert graph_module.llm.timeout == BRIEFING_DEADLINE_SECONDS
+    assert graph_module.llm.max_retries == LLM_MAX_ATTEMPTS == 1
 
 
 _GEMINI_REPLY = {
@@ -974,12 +877,11 @@ def _serve_gemini(monkeypatch, *failures: int | dict | type[Exception]) -> list[
 
     The first ``len(failures)`` requests fail in order — a status gets Gemini's error body, a
     body is served at its own code, an httpx exception class is raised as the transport would —
-    and every later one succeeds: the
-    planner's ``generateContent`` gets one JSON reply and the synthesizer's
-    ``streamGenerateContent`` the same reply as one server-sent event. Driving the nodes
-    rather than the client is the point: it pins what each call site passes, which the
-    client's constructor kwargs say nothing about. Both backoffs between attempts, the SDK's
-    and the synthesizer's own, are zeroed, so a retried call costs no real sleep.
+    and every later one succeeds: ``streamGenerateContent`` gets one reply as one server-sent
+    event, and anything else the same reply as JSON. Driving the nodes rather than the client
+    is the point: it pins what each call site passes, which the client's constructor kwargs say
+    nothing about. Both backoffs between attempts, the SDK's and the synthesizer's own, are
+    zeroed, so a retried call costs no real sleep.
     """
     sent: list[httpx.Request] = []
 
@@ -1011,49 +913,69 @@ def _serve_gemini(monkeypatch, *failures: int | dict | type[Exception]) -> list[
     return sent
 
 
-def _plan() -> dict:
-    return planner_node(make_state(race_info=make_race_info()))
-
-
 def _synthesize() -> None:
     run_synthesizer_streamed()
 
 
-@pytest.mark.parametrize(
-    ("run_node", "read_timeout"),
-    [(_plan, LLM_TIMEOUT_SECONDS), (_synthesize, SYNTHESIZER_TIMEOUT_SECONDS)],
-    ids=["planner", "synthesizer"],
-)
-def test_each_call_gives_gemini_the_runs_deadline_and_its_own_read_timeout(
-    monkeypatch, run_node, read_timeout
-):
+def test_the_planner_never_asks_gemini(monkeypatch):
+    """It used to, once per briefing, to pick tool names off a list. On 2026-12-17 Gemini took
+    25s and more to a first byte, even for a 7-token prompt, so both of its 15s attempts timed
+    out in every run and it fell back to this same list 31s in, leaving the synthesizer too
+    little of the deadline. Through the real client, so a call from anywhere in it is seen."""
+    sent = _serve_gemini(monkeypatch)
+
+    planner_node(make_state(race_info=make_race_info()))
+
+    assert sent == []
+
+
+def test_the_synthesizer_gives_gemini_the_runs_deadline_and_reads_for_as_long(monkeypatch):
     """google-genai sends ``X-Server-Timeout: ceil(timeout)`` unless one is already set, and
     Gemini holds the whole request to it, a stream included: with only ``timeout=15`` it ended
-    every synthesis with ``504 DEADLINE_EXCEEDED`` 15.0s in, mid-briefing. The per-read timeout
-    is the wait for the first byte, which is the model's thinking time: the synthesizer's
-    first chunk took 9.1s in one run and outlasted both 15s attempts in the next, so it reads
-    for longer than the planner. Read off the request as it leaves the SDK.
+    every synthesis with ``504 DEADLINE_EXCEEDED`` 15.0s in, mid-briefing. A run handed no
+    budget reads for the deadline too, never for ever. Read off the request as it leaves the SDK.
     """
     sent = _serve_gemini(monkeypatch)
 
-    run_node()
+    _synthesize()
 
     [request] = sent
     # Exactly one: the SDK checks for the header case-sensitively, so a differently cased key
     # would go out alongside its own. A call-time timeout must not bring the SDK's back either.
     assert request.headers.get_list("x-server-timeout") == [str(BRIEFING_DEADLINE_SECONDS)]
-    assert request.extensions["timeout"]["read"] == read_timeout
+    assert request.extensions["timeout"]["read"] == BRIEFING_DEADLINE_SECONDS
 
 
-def test_the_planner_retries_a_503_once(monkeypatch):
-    """Two attempts, then the default tools: the planner is cheap to repeat and the pipeline
-    works without it, so the SDK's own retry is enough here."""
-    sent = _serve_gemini(monkeypatch, 503, 503)
+def test_the_synthesizer_reads_for_whatever_is_left_of_the_run(monkeypatch):
+    """The per-read timeout is the wait for the first byte, which is the model's thinking time.
+    A fixed 30s gave up on runs with most of their deadline still to spend: Gemini's first
+    chunk took 26.8s in one run on 2026-12-17 and over 30s in the one before. As sent, because
+    the SDK turns the kwarg into milliseconds and back."""
+    clock = FakeClock(1_000.0)
+    budget = RunBudget(cancel=threading.Event(), deadline=clock() + 90, clock=clock)
+    clock.advance(12.5)
+    sent = _serve_gemini(monkeypatch)
 
-    result = _plan()
+    run_synthesizer_streamed(budget=budget)
 
-    assert len(sent) == 2
-    assert result["tasks"] == DEFAULT_TOOLS
+    [request] = sent
+    assert request.extensions["timeout"]["read"] == 77.5
+    assert request.headers.get_list("x-server-timeout") == [str(BRIEFING_DEADLINE_SECONDS)]
+
+
+def test_a_read_with_under_a_millisecond_left_still_has_a_timeout(monkeypatch):
+    """langchain sends the timeout as whole milliseconds and google-genai reads 0 as no timeout
+    at all, so a run with under a millisecond left would otherwise wait on Gemini for ever."""
+    clock = FakeClock(1_000.0)
+    budget = RunBudget(cancel=threading.Event(), deadline=clock() + 90, clock=clock)
+    clock.advance(90 - 0.0004)
+    sent = _serve_gemini(monkeypatch)
+
+    run_synthesizer_streamed(budget=budget)
+
+    [request] = sent
+    assert request.extensions["timeout"]["read"] is not None
+    assert request.extensions["timeout"]["read"] > 0
 
 
 def test_the_synthesizer_retries_a_503_before_its_first_chunk(monkeypatch):
@@ -1080,8 +1002,8 @@ def test_the_synthesizer_retries_a_503_only_once(monkeypatch):
 @pytest.mark.parametrize(
     ("failure", "raised"),
     [
-        # A timed-out read has already spent 30s, and two would not fit the deadline (32 + 25
-        # + 62 > 90). This is also why the SDK makes one attempt: its retry repeats a
+        # A timed-out read has already waited out the rest of the run, so there is no time
+        # left to ask again. This is also why the SDK makes one attempt: its retry repeats a
         # ReadTimeout whatever status codes it is given.
         (httpx.ReadTimeout, httpx.ReadTimeout),
         # The free tier's daily quota: asking again only spends more of it.
@@ -1106,26 +1028,6 @@ SPENT_AT = "2026-09-30 10:00:00"
 RESETS_AT = 1_790_838_000.0  # 2026-10-01 07:00:00 UTC
 
 
-def test_a_spent_day_stops_the_planner_instead_of_degrading_it(monkeypatch):
-    """The synthesizer calls the same model on the same project, so a plan made from the
-    defaults would only gather data for a call that cannot succeed. Through the real client,
-    because langchain wraps the planner's ClientError and a check for the bare one misses it."""
-    sent = _serve_gemini(monkeypatch, SPENT_DAY, SPENT_DAY)
-
-    with freeze_time(SPENT_AT), pytest.raises(DailyQuotaExhaustedError) as raised:
-        _plan()
-
-    assert raised.value.resets_at == RESETS_AT
-    assert sent, "the planner never asked Gemini"
-
-
-def test_a_per_minute_429_still_degrades_the_planner(monkeypatch):
-    """Over within a minute: the run goes on, as it does for every other planner failure."""
-    _serve_gemini(monkeypatch, *[gemini_quota_body(GEMINI_PER_MINUTE_QUOTA)] * 2)
-
-    assert _plan()["tasks"] == DEFAULT_TOOLS
-
-
 def test_a_spent_day_before_the_first_chunk_ends_the_synthesis_as_a_spent_day(monkeypatch):
     sent = _serve_gemini(monkeypatch, SPENT_DAY, SPENT_DAY)
 
@@ -1138,7 +1040,7 @@ def test_a_spent_day_before_the_first_chunk_ends_the_synthesis_as_a_spent_day(mo
 
 def test_a_spent_day_after_the_first_chunk_is_truncation_not_a_spent_day(fake_llm):
     """Prose is on screen, so ADR-0002 serves it truncated whatever the failure. The guard is
-    left open: the next run's planner meets the spent day and closes it."""
+    left open: the next run's synthesizer meets the spent day before any prose and closes it."""
     fake_llm(
         chunks=["Lights ", "out"],
         stream_raises_after=1,
@@ -1151,39 +1053,32 @@ def test_a_spent_day_after_the_first_chunk_is_truncation_not_a_spent_day(fake_ll
     assert update["briefing_truncated"] is True
 
 
-def test_a_spent_day_at_the_planner_ends_the_run_before_any_tool(monkeypatch):
-    """Through the compiled graph: the error leaves it as itself, and nothing is gathered for
-    a briefing that cannot be written — no OpenF1 requests, no paid news search."""
+def test_a_spent_day_leaves_the_compiled_graph_as_itself(monkeypatch):
+    """The synthesizer is the run's only Gemini call, so it is where a spent day is found: the
+    tools have run by then, but only on the one run that finds it, because the route then
+    closes the guard until Gemini's day comes back."""
     tool = make_tool("get_track_info")
     monkeypatch.setattr(graph_module, "all_tools", [tool])
     monkeypatch.setattr(graph_module, "resolve_next_race", lambda query: make_race_info())
-    _serve_gemini(monkeypatch, SPENT_DAY, SPENT_DAY)
+    sent = _serve_gemini(monkeypatch, SPENT_DAY)
 
     with pytest.raises(DailyQuotaExhaustedError):
         graph_module.agent.invoke(make_state(race_query="monaco"))
 
-    assert tool.calls == []
+    assert len(tool.calls) == 1
+    assert len(sent) == 1
 
 
-@pytest.mark.parametrize(
-    ("run_node", "thinking_config"),
-    [(_plan, {"thinking_level": "LOW"}), (_synthesize, None)],
-    ids=["planner", "synthesizer"],
-)
-def test_only_the_planner_turns_geminis_thinking_down(monkeypatch, run_node, thinking_config):
-    """gemini-3.6-flash thinks before its first byte, and the client's per-read timeout is
-    what that wait runs into: the planner once timed out at 15.04s. It only picks names off a
-    list, so low thinking is enough; the synthesizer writes the prose and keeps the default.
-    The snake_case key is what google-genai puts on the wire, which proto3's JSON parsing
-    accepts — asserted as sent, not as the kwarg the node passes.
-    """
+def test_the_synthesizer_keeps_geminis_default_thinking(monkeypatch):
+    """It writes the prose, so it does not trade thinking for speed. Asserted as sent: an
+    absent ``thinkingConfig`` is the model's default."""
     sent = _serve_gemini(monkeypatch)
 
-    run_node()
+    _synthesize()
 
     [request] = sent
     generation_config = json.loads(request.content).get("generationConfig", {})
-    assert generation_config.get("thinkingConfig") == thinking_config
+    assert generation_config.get("thinkingConfig") is None
 
 
 def test_standings_is_a_registered_tool():
@@ -1192,43 +1087,14 @@ def test_standings_is_a_registered_tool():
     assert "get_championship_standings" in {tool.name for tool in all_tools}
 
 
-def test_standings_is_in_the_default_tools():
-    """The synthesizer prompt asks for a Championship Context section unconditionally, so
-    the degraded path — a 429'd planner falling back to DEFAULT_TOOLS — needs it too.
-    """
-    from agent.prompts import DEFAULT_TOOLS
-
-    assert "get_championship_standings" in DEFAULT_TOOLS
+def test_standings_is_in_the_plan():
+    """The synthesizer prompt asks for a Championship Context section unconditionally."""
+    assert "get_championship_standings" in BRIEFING_TOOLS
 
 
-def test_driver_form_is_in_the_default_tools():
-    """The Form Guide is written in every briefing, so the degraded plan needs its data too."""
-    from agent.prompts import DEFAULT_TOOLS
-
-    assert "get_driver_form" in DEFAULT_TOOLS
-
-
-def test_the_planner_advertises_the_form_window_the_tool_is_given():
-    """The planner chooses by description: it must say every driver, and the window it names
-    must be the one `_build_tool_args` passes."""
-    from agent.prompts import PLANNER_PROMPT
-
-    args = _build_tool_args("get_driver_form", make_race_info())
-
-    assert (
-        f"- get_driver_form: Recent form for every driver: last {args['num_races']} Grands Prix\n"
-        in PLANNER_PROMPT
-    )
-    assert "Verstappen" not in PLANNER_PROMPT
-
-
-def test_the_planner_prompt_advertises_every_registered_tool():
-    """A tool the planner is never told about is a tool the planner cannot select."""
-    from agent.graph import all_tools
-    from agent.prompts import PLANNER_PROMPT
-
-    for tool in all_tools:
-        assert tool.name in PLANNER_PROMPT
+def test_driver_form_is_in_the_plan():
+    """The Form Guide is written in every briefing, so the plan needs its data."""
+    assert "get_driver_form" in BRIEFING_TOOLS
 
 
 def test_standings_is_invoked_with_the_current_year():
@@ -1400,18 +1266,6 @@ def test_the_synthesizer_keeps_its_six_sections_in_order():
 
     positions = [SYNTHESIZER_PROMPT.index(section) for section in SECTIONS]
     assert positions == sorted(positions)
-
-
-@freeze_time("2026-09-30T09:00:00")
-def test_the_planner_sees_the_same_race_context(fake_llm):
-    llm = fake_llm("[]")
-
-    planner_node(make_state(race_info=SEPANG))
-
-    system = llm.calls[0][0].content
-    assert "Circuit: Sepang International Circuit (5.543 km)" in system
-    assert "Briefing as of: 2026-09-30 00:00 UTC" in system
-    assert "Today: 2026-09-30" in system
 
 
 def test_a_failed_tool_logs_its_error(caplog):

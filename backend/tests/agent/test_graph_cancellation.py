@@ -16,8 +16,7 @@ from langgraph.graph import END, StateGraph
 
 from agent import graph as graph_module
 from agent.budget import BriefingStoppedError, RunBudget
-from agent.graph import planner_node, synthesizer_node, tool_executor_node
-from agent.prompts import DEFAULT_TOOLS
+from agent.graph import synthesizer_node, tool_executor_node
 from agent.state import AgentState
 from config import TOOL_FANOUT_TIMEOUT_SECONDS
 from tests.factories import FakeClock, make_llm, make_race_info, make_state, make_tool
@@ -125,34 +124,6 @@ def synth_state() -> dict:
         race_info=make_race_info(),
         tool_results=[{"tool_name": "get_track_info", "success": True, "data": {"len": 3.3}}],
     )
-
-
-# ── Planner ──────────────────────────────────────────────────────────────────
-
-
-def test_a_stopped_run_plans_with_the_defaults_and_never_calls_the_llm(monkeypatch, budget):
-    llm = make_llm('["get_track_info"]')
-    monkeypatch.setattr(graph_module, "llm", llm)
-    budget.cancel.set()
-
-    result = planner_node(
-        make_state(race_info=make_race_info()), {"configurable": {"budget": budget}}
-    )
-
-    assert result["tasks"] == DEFAULT_TOOLS
-    assert llm.calls == []
-
-
-def test_a_running_budget_leaves_the_planner_alone(monkeypatch, budget):
-    llm = make_llm('["get_track_info"]')
-    monkeypatch.setattr(graph_module, "llm", llm)
-
-    result = planner_node(
-        make_state(race_info=make_race_info()), {"configurable": {"budget": budget}}
-    )
-
-    assert result["tasks"] == ["get_track_info"]
-    assert len(llm.calls) == 1
 
 
 # ── Tool fan-out ─────────────────────────────────────────────────────────────
@@ -410,18 +381,19 @@ def overloaded() -> genai_errors.ServerError:
 @pytest.mark.parametrize(
     ("elapsed", "calls"),
     [
-        # 32s left: the 2s wait and a whole 30s read still end by the deadline.
+        # 32s left: the 2s wait still leaves the shortest read worth asking for, 30s.
         (58.0, 2),
-        # 31.5s left: a retry's read could outlast the run, so the 503 ends it.
+        # 31.5s left: the retry's read would be shorter than any first chunk measured that
+        # day, so it would most likely only spend another request of the day's quota.
         (58.5, 1),
     ],
     ids=["fits", "does-not-fit"],
 )
-def test_a_503_is_retried_only_while_the_wait_and_another_read_fit_the_deadline(
+def test_a_503_is_retried_only_while_the_wait_and_a_worthwhile_read_fit(
     monkeypatch, clock, waiting_budget, elapsed, calls
 ):
     """The SDK's retry cannot be held to the deadline, so the synthesizer makes its own,
-    and only when it adds no term to config.py's worst case."""
+    and only when the read it would get is long enough to be worth a second request."""
     clock.advance(elapsed)
     llm = make_llm(raises=overloaded())
     monkeypatch.setattr(graph_module, "llm", llm)
@@ -445,3 +417,47 @@ def test_a_hang_up_while_gemini_answers_503_costs_no_second_call(monkeypatch, wa
         run_node(synthesizer_node, "synthesizer", synth_state(), waiting_budget)
 
     assert len(llm.calls) == 1
+
+
+# ── Synthesizer: how long it waits for Gemini ────────────────────────────────
+
+
+@pytest.mark.parametrize("elapsed", [0.0, 4.5, 61.0])
+def test_the_synthesizer_waits_on_gemini_for_whatever_is_left_of_the_run(
+    monkeypatch, clock, budget, elapsed
+):
+    """On 2026-12-17 Gemini took 25-60s to a first byte, a 7-token prompt included, so a fixed
+    30s read failed runs with most of their 90s still to spend. Reading for the run's remaining
+    time can never outlast the run, and never gives up while the run could still finish."""
+    clock.advance(elapsed)
+    llm = make_llm(chunks=["prose"])
+    monkeypatch.setattr(graph_module, "llm", llm)
+
+    run_node(synthesizer_node, "synthesizer", synth_state(), budget)
+
+    [kwargs] = llm.call_kwargs
+    assert kwargs["timeout"] == 90 - elapsed
+
+
+def test_a_retry_reads_for_what_is_left_after_its_wait(monkeypatch, clock, waiting_budget):
+    clock.advance(50)
+    llm = make_llm(raises=overloaded())
+    monkeypatch.setattr(graph_module, "llm", llm)
+
+    with pytest.raises(genai_errors.ServerError):
+        run_node(synthesizer_node, "synthesizer", synth_state(), waiting_budget)
+
+    assert [kwargs["timeout"] for kwargs in llm.call_kwargs] == [40, 38]
+
+
+def test_a_read_never_rounds_down_to_no_timeout_at_all(monkeypatch, clock, budget):
+    """langchain sends the timeout as whole milliseconds, and google-genai reads 0 as no
+    timeout, so a run with under a millisecond left would wait on Gemini for ever."""
+    clock.advance(90 - 0.0004)
+    llm = make_llm(chunks=["prose"])
+    monkeypatch.setattr(graph_module, "llm", llm)
+
+    run_node(synthesizer_node, "synthesizer", synth_state(), budget)
+
+    [kwargs] = llm.call_kwargs
+    assert int(kwargs["timeout"] * 1000) > 0

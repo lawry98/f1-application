@@ -185,9 +185,8 @@ def test_top_finishers_stop_at_the_cutoff(openf1_season, no_fastf1):
 
 
 def test_top_finishers_keep_the_not_cumulative_note(openf1_season, no_fastf1):
-    """The note stops the LLM reading one race's order as a championship table. The
-    planner can select this tool without selecting get_championship_standings, so the
-    risk it guards against survives the new tool.
+    """The note stops the LLM reading one race's order as a championship table, whatever
+    else the briefing gathered beside it.
     """
     result = _top()
 
