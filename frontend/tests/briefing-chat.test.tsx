@@ -13,6 +13,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BriefingChat } from '@/components/briefing/briefing-chat';
+import { MODEL_BUSY_ERROR, MODEL_BUSY_TRUNCATED } from '@/lib/constants';
 import { focusRing, focusRingOnRedFill } from '@/lib/focus';
 import { blendOver, contrastRatio, MIN_CONTRAST } from '@/lib/team-utils';
 import { ChunkFeed, fixtureText, frame } from './sse';
@@ -476,6 +477,36 @@ describe('BriefingChat busy and limit states', () => {
     );
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByRole('button', { name: /retry in 21:00:00/i })).toBeDisabled();
+  });
+
+  it('tells the reader a briefing Gemini’s overload cut short is on Google’s side', async () => {
+    // The real captured stream: a restart, then a second 503 that left the briefing truncated.
+    const feed = new ChunkFeed();
+    stubFetch(feed);
+    render(<BriefingChat />);
+    await settle();
+    await generate();
+
+    feed.push(fixtureText('truncated-model-busy.sse'));
+    feed.close();
+    await settle();
+
+    expect(screen.getByText(MODEL_BUSY_TRUNCATED)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows Gemini’s overload before any prose in the error box, naming Google', async () => {
+    const feed = new ChunkFeed();
+    stubFetch(feed);
+    render(<BriefingChat />);
+    await settle();
+    await generate();
+
+    feed.push(fixtureText('model-busy.sse'));
+    feed.close();
+    await settle();
+
+    expect(screen.getByRole('alert')).toHaveTextContent(MODEL_BUSY_ERROR);
   });
 
   it('hides the empty state while a notice is up', async () => {

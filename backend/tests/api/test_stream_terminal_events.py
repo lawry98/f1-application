@@ -15,10 +15,11 @@ import time
 from typing import Any
 
 import pytest
+from google.genai import errors as genai_errors
 
 from agent.quota import DailyQuotaExhaustedError
 from api import routes as routes_module
-from api.errors import GENERIC_BRIEFING_ERROR
+from api.errors import GENERIC_BRIEFING_ERROR, MODEL_BUSY_ERROR
 from api.models import BriefingRequest
 from tests.api.test_briefing_cost_guard import ParkedAgent, ProseThenParkedAgent, fake_request
 from tests.api.test_routes import FakeAgent, parse_sse, successful_deltas, successful_steps
@@ -102,6 +103,38 @@ def test_a_backstop_with_prose_ends_with_the_truncated_briefing(run_stream, dead
 
     assert_one_terminal_event(events)
     assert events[-2][1] == {"content": "## Monaco", "truncated": True}
+
+
+def test_a_run_cut_short_by_geminis_overload_says_so_on_its_briefing(run_stream):
+    """The page names Gemini's overload in its truncation note rather than the plain one, which
+    could as well be our failure."""
+    steps = successful_steps()
+    steps[-1]["synthesizer"] = {
+        "briefing": "## Mon",
+        "briefing_truncated": True,
+        "briefing_truncated_by": "model_busy",
+        "current_step": "complete",
+    }
+
+    events = run_stream(FakeAgent(steps=steps, deltas=["## Mon"]))
+
+    assert_one_terminal_event(events)
+    assert events[-2][1] == {"content": "## Mon", "truncated": True, "reason": "model_busy"}
+
+
+def test_a_backstop_after_a_restart_serves_only_the_second_attempts_prose(run_stream, deadline):
+    """The route keeps its own copy of the prose for the backstop, and a restart empties it
+    as the page empties its own: otherwise the backstop would serve both attempts run on."""
+    deadline(0, grace=0)
+
+    events = run_stream(
+        ProseThenParkedAgent(
+            ["## Mon", {"kind": "briefing_reset", "reason": "model_busy"}, "## It"]
+        )
+    )
+
+    assert_one_terminal_event(events)
+    assert events[-2][1] == {"content": "## It", "truncated": True}
 
 
 def test_a_failure_after_the_briefing_sends_no_second_terminal_event(run_stream):
@@ -191,6 +224,19 @@ def test_a_spent_gemini_day_ends_with_the_daily_cap_error(run_stream):
 
     assert_one_terminal_event(events)
     assert events[-1][1]["code"] == "daily_cap"
+
+
+def test_geminis_overload_before_any_prose_ends_with_an_error_that_names_it(run_stream):
+    """A 503 "high demand" the synthesizer could not retry. It is Google's capacity, not a
+    failure of ours, and the reader is told so rather than that "something went wrong"."""
+    overloaded = genai_errors.ServerError(
+        503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}}
+    )
+
+    events = run_stream(FakeAgent(steps=successful_steps()[:3], raises=overloaded, raises_after=3))
+
+    assert_one_terminal_event(events)
+    assert events[-1] == ("error", {"message": MODEL_BUSY_ERROR, "code": "model_busy"})
 
 
 def test_a_backstop_with_no_prose_ends_with_the_deadline_error(run_stream, deadline):

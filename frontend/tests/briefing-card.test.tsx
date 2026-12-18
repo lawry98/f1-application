@@ -25,6 +25,7 @@ import {
   REVEAL_DELAY_S,
   revealDelaySeconds,
 } from '@/components/briefing/reveal-ordinal';
+import { MODEL_BUSY_TRUNCATED } from '@/lib/constants';
 import { contrastRatio } from '@/lib/team-utils';
 import { ZINC, restingTextNeutrals } from './zinc';
 
@@ -116,6 +117,26 @@ describe('BriefingCard', () => {
     render(<BriefingCard race="Monaco Grand Prix" briefing="Half a br" truncated />);
 
     expect(screen.getByText(MARKER)).toBeInTheDocument();
+  });
+
+  it('puts a truncation down to Google when Gemini’s overload caused it', () => {
+    render(
+      <BriefingCard
+        race="Monaco Grand Prix"
+        briefing="Half a br"
+        truncated
+        truncatedReason="model_busy"
+      />,
+    );
+
+    expect(screen.getByText(MODEL_BUSY_TRUNCATED)).toBeInTheDocument();
+    expect(screen.getByText(MARKER)).toBeInTheDocument();
+  });
+
+  it('names nobody for a truncation with no reason', () => {
+    render(<BriefingCard race="Monaco Grand Prix" briefing="Half a br" truncated />);
+
+    expect(screen.queryByText(/Gemini/)).not.toBeInTheDocument();
   });
 
   it('puts the marker after the prose, not above it', () => {

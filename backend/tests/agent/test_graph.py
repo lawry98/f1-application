@@ -28,7 +28,7 @@ from agent.graph import (
 from agent.prompts import BRIEFING_TOOLS
 from agent.quota import DailyQuotaExhaustedError
 from agent.state import AgentState
-from config import BRIEFING_DEADLINE_SECONDS
+from config import BRIEFING_DEADLINE_SECONDS, SYNTHESIZER_MIN_READ_SECONDS
 from tests.factories import (
     GEMINI_DAILY_QUOTA,
     FakeClock,
@@ -827,17 +827,18 @@ def test_synthesizer_propagates_a_failure_before_any_prose_exists(fake_llm):
         run_synthesizer_streamed()
 
 
-def test_a_503_after_the_first_chunk_is_truncation_not_a_retry(fake_llm):
-    """Once a chunk is out the reader has prose on screen, and a second stream would write the
-    briefing again after it. A stream that dies part way is ADR-0002's truncation, whatever
-    the status."""
-    llm = fake_llm(chunks=["Lights ", "out"], stream_raises_after=1, stream_error=_overloaded())
+def test_a_failure_after_prose_that_is_not_a_503_is_truncation_put_down_to_nothing(fake_llm):
+    """Only Gemini's 503 "high demand" is restarted and named to the reader: anything else part
+    way through is ADR-0002's truncation, as it always was."""
+    llm = fake_llm(chunks=["Lights ", "out"], stream_raises_after=1)
 
-    _, update = run_synthesizer_streamed()
+    writes, update = run_synthesizer_streamed()
 
     assert len(llm.calls) == 1
+    assert [w["kind"] for w in writes] == ["briefing_delta"]
     assert update["briefing"] == "Lights "
     assert update["briefing_truncated"] is True
+    assert update.get("briefing_truncated_by") is None
 
 
 def test_chunks_that_carried_no_prose_do_not_count_as_a_truncated_briefing(fake_llm):
@@ -871,13 +872,21 @@ _GEMINI_REPLY = {
     ]
 }
 
+# A stream that writes some prose and then answers 503, the way Gemini's "high demand" cut
+# Flash-Lite off 3 and 13 chunks in on 2026-12-18. google-genai raises the error chunk as a
+# ServerError from inside the stream, after the prose before it has been handed out.
+MID_STREAM_503 = "503 after prose"
+_PROSE_BEFORE_THE_503 = "Lights "
 
-def _serve_gemini(monkeypatch, *failures: int | dict | type[Exception]) -> list[httpx.Request]:
+
+def _serve_gemini(
+    monkeypatch, *failures: int | dict | str | type[Exception]
+) -> list[httpx.Request]:
     """Answer the real client's requests in process, and keep each one as it left the SDK.
 
     The first ``len(failures)`` requests fail in order — a status gets Gemini's error body, a
-    body is served at its own code, an httpx exception class is raised as the transport would —
-    and every later one succeeds: ``streamGenerateContent`` gets one reply as one server-sent
+    body is served at its own code, an httpx exception class is raised as the transport would,
+    and ``MID_STREAM_503`` streams some prose before its 503 — and every later one succeeds: ``streamGenerateContent`` gets one reply as one server-sent
     event, and anything else the same reply as JSON. Driving the nodes rather than the client
     is the point: it pins what each call site passes, which the client's constructor kwargs say
     nothing about. Both backoffs between attempts, the SDK's and the synthesizer's own, are
@@ -889,6 +898,13 @@ def _serve_gemini(monkeypatch, *failures: int | dict | type[Exception]) -> list[
         sent.append(request)
         if len(sent) <= len(failures):
             failure = failures[len(sent) - 1]
+            if failure == MID_STREAM_503:
+                part = {"text": _PROSE_BEFORE_THE_503}
+                prose = {"candidates": [{"content": {"role": "model", "parts": [part]}}]}
+                return httpx.Response(
+                    200,
+                    text=f"data: {json.dumps(prose)}\n\ndata: {json.dumps(_gemini_error(503))}\n\n",
+                )
             if isinstance(failure, int):
                 return httpx.Response(failure, json=_gemini_error(failure))
             if isinstance(failure, dict):
@@ -997,6 +1013,63 @@ def test_the_synthesizer_retries_a_503_only_once(monkeypatch):
         _synthesize()
 
     assert len(sent) == 2
+
+
+def test_a_503_after_prose_starts_the_briefing_again_and_says_so_first(monkeypatch):
+    """Flash-Lite answered 503 "high demand" part way through two briefings in three on
+    2026-12-18; both were served truncated, and both went through when the reader asked again.
+    With time left the run asks again itself. The reset goes out before the second stream's
+    prose, so the reader's page drops the first attempt rather than writing the second below
+    it, and the briefing is the second attempt alone."""
+    sent = _serve_gemini(monkeypatch, MID_STREAM_503)
+
+    writes, update = run_synthesizer_streamed()
+
+    assert len(sent) == 2
+    # The SDK's last chunk carries only metadata, so its delta is empty.
+    assert [w for w in writes if w.get("content") != ""] == [
+        {"kind": "briefing_delta", "content": _PROSE_BEFORE_THE_503},
+        {"kind": "briefing_reset", "reason": "model_busy"},
+        {"kind": "briefing_delta", "content": "[]"},
+    ]
+    assert update["briefing"] == "[]"
+    assert update["briefing_truncated"] is False
+
+
+def test_a_second_503_after_prose_is_truncation_put_down_to_gemini(monkeypatch):
+    """One restart a run, like the retry before the first chunk: a third request would most
+    likely meet the same overload and spend another of the day's few."""
+    sent = _serve_gemini(monkeypatch, MID_STREAM_503, MID_STREAM_503)
+
+    writes, update = run_synthesizer_streamed()
+
+    assert len(sent) == 2
+    assert [w["kind"] for w in writes if w.get("content") != ""] == [
+        "briefing_delta",
+        "briefing_reset",
+        "briefing_delta",
+    ]
+    assert update["briefing"] == _PROSE_BEFORE_THE_503
+    assert update["briefing_truncated"] is True
+    assert update["briefing_truncated_by"] == "model_busy"
+
+
+def test_a_503_after_prose_with_too_little_left_keeps_the_prose_and_names_gemini(monkeypatch):
+    """The restart is held to the retry's rule: only while the wait still leaves a worthwhile
+    read. Without one the reader keeps the prose they have, truncated, never a reset onto
+    nothing."""
+    clock = FakeClock(1_000.0)
+    budget = RunBudget(cancel=threading.Event(), deadline=clock() + 90, clock=clock)
+    sent = _serve_gemini(monkeypatch, MID_STREAM_503)
+    clock.advance(90 - SYNTHESIZER_MIN_READ_SECONDS + 1)
+
+    writes, update = run_synthesizer_streamed(budget=budget)
+
+    assert len(sent) == 1
+    assert [w["kind"] for w in writes] == ["briefing_delta"]
+    assert update["briefing"] == _PROSE_BEFORE_THE_503
+    assert update["briefing_truncated"] is True
+    assert update["briefing_truncated_by"] == "model_busy"
 
 
 @pytest.mark.parametrize(

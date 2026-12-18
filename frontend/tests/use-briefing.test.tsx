@@ -12,7 +12,12 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useBriefing } from '@/hooks/use-briefing';
-import { BRIEFING_DEADLINE_ERROR, GENERIC_BRIEFING_ERROR } from '@/lib/constants';
+import {
+  BRIEFING_DEADLINE_ERROR,
+  GENERIC_BRIEFING_ERROR,
+  MODEL_BUSY_ERROR,
+  MODEL_BUSY_RESTART,
+} from '@/lib/constants';
 import { ChunkFeed, fixtureText, frame } from './sse';
 import { cutAfter, cutBefore, cutInsideData, deltasIn } from './sse-cuts';
 
@@ -205,6 +210,117 @@ describe('truncation', () => {
     await submit('Silverstone');
 
     expect(result.current.truncated).toBe(false);
+  });
+});
+
+describe('Gemini’s overload', () => {
+  it('drops the prose on a restart, says why, and paints only the second attempt', async () => {
+    const feed = new ChunkFeed();
+    const { result, submit } = start(feed);
+    await submit('Monaco');
+
+    feed.push(frame('status', { step: 'synthesizing', message: 'Generating briefing...' }));
+    feed.push(frame('briefing_delta', { content: '## Mon' }));
+    await settle();
+    await flush();
+    expect(result.current.briefing).toBe('## Mon');
+
+    feed.push(frame('briefing_reset', { reason: 'model_busy' }));
+    await settle();
+    expect(result.current.briefing).toBe('');
+    expect(result.current.statusMessage).toBe(MODEL_BUSY_RESTART);
+    expect(result.current.step).toBe('synthesizing');
+
+    feed.push(frame('briefing_delta', { content: '## Ita' }));
+    await settle();
+    await flush();
+    expect(result.current.briefing).toBe('## Ita');
+  });
+
+  it('drops deltas still waiting to be painted when the restart lands', async () => {
+    // The first attempt's last delta can still be in the buffer, unpainted: painted after the
+    // restart, it would sit in front of the second attempt's prose.
+    const feed = new ChunkFeed();
+    const { result, submit } = start(feed);
+    await submit('Monaco');
+
+    feed.push(frame('briefing_delta', { content: '## Mon' }));
+    feed.push(frame('briefing_reset', { reason: 'model_busy' }));
+    feed.push(frame('briefing_delta', { content: '## Ita' }));
+    await settle();
+    await flush();
+
+    expect(result.current.briefing).toBe('## Ita');
+  });
+
+  it('ends a restarted run on the second attempt’s briefing alone', async () => {
+    const feed = new ChunkFeed();
+    const { result, submit } = start(feed);
+    await submit('Monaco');
+
+    feed.push(fixtureText('restarted.sse'));
+    feed.close();
+    await settle();
+
+    expect(result.current.briefing).toBe('## Monaco\n\nTight.');
+    expect(result.current.truncated).toBe(false);
+    expect(result.current.truncatedReason).toBeNull();
+  });
+
+  it('keeps why a briefing stopped early when Gemini’s overload stopped it', async () => {
+    const feed = new ChunkFeed();
+    const { result, submit } = start(feed);
+    await submit('Monaco');
+
+    feed.push(fixtureText('truncated-model-busy.sse'));
+    feed.close();
+    await settle();
+
+    expect(result.current.truncated).toBe(true);
+    expect(result.current.truncatedReason).toBe('model_busy');
+    expect(result.current.briefing).toBe('## Mon');
+  });
+
+  it('gives a plain truncation no reason', async () => {
+    const feed = new ChunkFeed();
+    const { result, submit } = start(feed);
+    await submit('Monaco');
+
+    feed.push(fixtureText('truncated.sse'));
+    feed.close();
+    await settle();
+
+    expect(result.current.truncated).toBe(true);
+    expect(result.current.truncatedReason).toBeNull();
+  });
+
+  it('clears the reason when a new request starts', async () => {
+    const first = new ChunkFeed();
+    const second = new ChunkFeed();
+    const { result, submit } = start(first, second);
+    await submit('Monaco');
+
+    first.push(fixtureText('truncated-model-busy.sse'));
+    first.close();
+    await settle();
+    expect(result.current.truncatedReason).toBe('model_busy');
+
+    await submit('Silverstone');
+
+    expect(result.current.truncatedReason).toBeNull();
+  });
+
+  it('names Gemini when its overload stopped the run before any prose', async () => {
+    const feed = new ChunkFeed();
+    const { result, submit } = start(feed);
+    await submit('Monaco');
+
+    feed.push(fixtureText('model-busy.sse'));
+    feed.close();
+    await settle();
+
+    expect(result.current.error).toBe(MODEL_BUSY_ERROR);
+    expect(result.current.briefing).toBe('');
   });
 });
 

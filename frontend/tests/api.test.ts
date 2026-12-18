@@ -109,6 +109,36 @@ describe.each(CHUNK_SIZES)('streamBriefing (reader chunk size %i)', (chunkSize) 
     ]);
   });
 
+  it('carries a restart between the two attempts’ prose', async () => {
+    // `restarted.sse` is a run Gemini cut off with a 503 part way through the prose; the
+    // synthesizer asked again and wrote the whole briefing a second time.
+    const events = await collect('restarted.sse', chunkSize);
+
+    expect(events.filter((e) => e.type.startsWith('briefing'))).toEqual([
+      { type: 'briefing_delta', data: { content: '## Mon' } },
+      { type: 'briefing_reset', data: { reason: 'model_busy' } },
+      { type: 'briefing_delta', data: { content: '## Mon' } },
+      { type: 'briefing_delta', data: { content: 'aco\n\n' } },
+      { type: 'briefing_delta', data: { content: 'Tight.' } },
+      { type: 'briefing', data: { content: '## Monaco\n\nTight.', truncated: false } },
+    ]);
+  });
+
+  it('carries why a briefing stopped early when Gemini’s overload stopped it', async () => {
+    const events = await collect('truncated-model-busy.sse', chunkSize);
+
+    expect(events.find((e) => e.type === 'briefing')).toEqual({
+      type: 'briefing',
+      data: { content: '## Mon', truncated: true, reason: 'model_busy' },
+    });
+  });
+
+  it('ends a run Gemini’s overload stopped before any prose on an error with its code', async () => {
+    const events = await collect('model-busy.sse', chunkSize);
+
+    expect(events.at(-1)).toMatchObject({ type: 'error', data: { code: 'model_busy' } });
+  });
+
   it('ends a run Gemini’s spent day stopped on a daily-cap error with its wait and limit', async () => {
     // `quota-exhausted.sse` is a run whose synthesizer met a spent daily quota after the tools
     // ran. The error event carries the same body a refusal at admission sends, so the page can

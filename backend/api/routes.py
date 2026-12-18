@@ -17,7 +17,7 @@ from sse_starlette.sse import EventSourceResponse
 from starlette.types import Receive, Scope, Send
 
 from agent.budget import RunBudget
-from agent.graph import agent
+from agent.graph import MODEL_BUSY, agent, gemini_overloaded
 from agent.quota import DailyQuotaExhaustedError
 from agent.state import AgentState
 from api.errors import (
@@ -27,6 +27,7 @@ from api.errors import (
     GENERIC_CIRCUIT_WINNERS_ERROR,
     GENERIC_SCHEDULE_ERROR,
     GENERIC_STANDINGS_ERROR,
+    MODEL_BUSY_ERROR,
 )
 from api.guard import AdmissionGuard, Lease, Rejection
 from api.models import BriefingRequest
@@ -273,6 +274,15 @@ async def generate_briefing_stream(
                             "event": "briefing_delta",
                             "data": json.dumps({"content": payload["content"]}),
                         }
+                    elif payload.get("kind") == "briefing_reset":
+                        # Gemini cut the synthesis off and it is being written again: what
+                        # came before is dropped here, as the page drops it, so the backstop
+                        # never serves both attempts run on.
+                        prose.clear()
+                        yield {
+                            "event": "briefing_reset",
+                            "data": json.dumps({"reason": payload["reason"]}),
+                        }
                     elif payload.get("kind") == "tool_result":
                         yield {
                             "event": "tool_result",
@@ -339,10 +349,11 @@ async def generate_briefing_stream(
                     if briefing:
                         truncated = bool(step_data.get("briefing_truncated"))
                         outcome = "truncated" if truncated else "complete"
-                        yield {
-                            "event": "briefing",
-                            "data": json.dumps({"content": briefing, "truncated": truncated}),
-                        }
+                        data: dict[str, Any] = {"content": briefing, "truncated": truncated}
+                        cut_by = step_data.get("briefing_truncated_by") if truncated else None
+                        if cut_by:
+                            data["reason"] = cut_by
+                        yield {"event": "briefing", "data": json.dumps(data)}
                         yield {
                             "event": "complete",
                             "data": json.dumps({"message": "Briefing complete"}),
@@ -407,6 +418,14 @@ async def generate_briefing_stream(
             outcome, event = _failure_event(run)
             if outcome == "deadline":
                 logger.warning("Briefing stream stopped at the deadline: %s", exc)
+            elif gemini_overloaded(exc):
+                # Google's capacity, not a failure of ours, and the reader is told whose it is.
+                outcome = MODEL_BUSY
+                event = {
+                    "event": "error",
+                    "data": json.dumps({"message": MODEL_BUSY_ERROR, "code": MODEL_BUSY}),
+                }
+                logger.warning("Gemini was overloaded before any prose: %s", exc)
             else:
                 logger.exception("Error during briefing stream generation: %s", exc)
             yield event

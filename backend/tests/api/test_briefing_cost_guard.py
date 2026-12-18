@@ -471,7 +471,7 @@ def test_hanging_up_mid_stream_gives_the_slot_back_and_tears_the_run_down(
 class ProseThenParkedAgent:
     """Resolves, writes some prose, then never returns — a synthesizer stuck on the network."""
 
-    def __init__(self, deltas: list[str]) -> None:
+    def __init__(self, deltas: list[str | dict[str, Any]]) -> None:
         self.deltas = deltas
         self.configs: list[Any] = []
 
@@ -479,7 +479,11 @@ class ProseThenParkedAgent:
         self.configs.append(config)
         yield ("updates", successful_steps()[0])
         for delta in self.deltas:
-            yield ("custom", {"kind": "briefing_delta", "content": delta})
+            # A dict is a raw custom write, such as a `briefing_reset` between the deltas.
+            write = (
+                delta if isinstance(delta, dict) else {"kind": "briefing_delta", "content": delta}
+            )
+            yield ("custom", write)
         await park()
 
 

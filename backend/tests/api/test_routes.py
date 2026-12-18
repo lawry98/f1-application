@@ -37,7 +37,8 @@ class FakeAgent:
     emitted as ``("custom", …)`` immediately before the synthesizer's update, and each
     ``tool_executor`` step's ``tool_results`` is emitted the same way before its update —
     mirroring reality, where the writer fires while the node runs and the update lands
-    when it returns.
+    when it returns. ``writes`` are raw custom payloads — a ``briefing_reset`` among the
+    deltas, say — sent after ``deltas`` and before the synthesizer's update.
 
     It yields everything without suspending, so it says nothing about *when* events reach
     the client; ``GatedAgent`` below is what pins that.
@@ -49,10 +50,12 @@ class FakeAgent:
         raises: Exception | None = None,
         deltas: list[str] | None = None,
         raises_after: int | None = None,
+        writes: list[dict[str, Any]] | None = None,
     ) -> None:
         self.steps = steps or []
         self.raises = raises
         self.deltas = deltas or []
+        self.writes = writes or []
         self.raises_after = raises_after
         self.states: list[dict[str, Any]] = []
         self.stream_modes: list[Any] = []
@@ -77,6 +80,8 @@ class FakeAgent:
             if "synthesizer" in step:
                 for delta in self.deltas:
                     yield ("custom", {"kind": "briefing_delta", "content": delta})
+                for write in self.writes:
+                    yield ("custom", write)
             yield ("updates", step)
             if self.raises is not None and self.raises_after == index + 1:
                 raise self.raises
@@ -307,6 +312,29 @@ def test_stream_delivers_a_truncated_briefing_without_an_error_event(client, ins
         "complete",
     ]
     assert next(data for name, data in events if name == "briefing")["truncated"] is True
+
+
+def test_stream_forwards_a_restart_between_the_two_attempts_prose(client, install_agent):
+    """Gemini cut the first stream off with a 503 and the synthesizer asked again: the page is
+    told to drop the first attempt's prose before the second's arrives, and why."""
+    install_agent(
+        steps=successful_steps(),
+        writes=[
+            {"kind": "briefing_delta", "content": "## Mon"},
+            {"kind": "briefing_reset", "reason": "model_busy"},
+            {"kind": "briefing_delta", "content": "## Monaco\n\nTight."},
+        ],
+    )
+
+    events = parse_sse(client.post("/api/briefing/stream", json={"query": "monaco"}).text)
+    synthesis = [(name, data) for name, data in events if name.startswith("briefing")]
+
+    assert synthesis == [
+        ("briefing_delta", {"content": "## Mon"}),
+        ("briefing_reset", {"reason": "model_busy"}),
+        ("briefing_delta", {"content": "## Monaco\n\nTight."}),
+        ("briefing", {"content": "## Monaco\n\nTight.", "truncated": False}),
+    ]
 
 
 def test_stream_reports_a_synthesis_that_died_before_any_delta_as_an_error(client, install_agent):

@@ -484,8 +484,29 @@ def _read_seconds(budget: RunBudget) -> float:
     return max(MIN_READ_SECONDS, min(budget.remaining(), BRIEFING_DEADLINE_SECONDS))
 
 
+# Why a briefing was restarted or cut short, when it is Gemini's doing: its 503 "high demand".
+# The route passes it on, and the page says the model is overloaded rather than that we failed.
+MODEL_BUSY = "model_busy"
+
+# Yielded by `_synthesis_stream` between a stream that Gemini cut off with a 503 after it had
+# started writing and the one that replaces it: everything before it is to be thrown away.
+RESTART = object()
+
+
+def gemini_overloaded(exc: BaseException) -> bool:
+    """Whether ``exc`` is, or was caused by, Gemini's 503 "high demand"."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, genai_errors.ServerError) and current.code == 503:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def _synthesis_stream(messages: list[BaseMessage], budget: RunBudget) -> Iterator[Any]:
-    """The synthesizer's chunks, asking again once if Gemini answers 503 before the first.
+    """The synthesizer's chunks, asking again once if Gemini answers 503.
 
     Each attempt reads for the rest of the run (see config.py): Gemini's first chunk has taken
     from 9s to over 30s, and a fixed read gave up on runs with time still to spend. The SDK
@@ -495,8 +516,10 @@ def _synthesis_stream(messages: list[BaseMessage], budget: RunBudget) -> Iterato
     node's truncation catch: an error it does not recognise ends the run as if there were no
     retry.
 
-    Only before the first chunk: after it the reader has prose on screen, and a second stream
-    would write the briefing again behind it, so a failure there is ADR-0002's truncation.
+    A 503 after the first chunk is retried too: on 2026-12-18 Flash-Lite answered one part way
+    through two briefings in three. The reader has that prose on screen, so `RESTART` goes out
+    first and the page drops it before the second stream writes the briefing again (ADR-0002,
+    as amended). One retry a run, before the first chunk or after it.
     """
     for attempt in (1, 2):
         stream = llm.stream(messages, timeout=_read_seconds(budget))
@@ -507,25 +530,31 @@ def _synthesis_stream(messages: list[BaseMessage], budget: RunBudget) -> Iterato
                 yield chunk
             return
         except genai_errors.ServerError as exc:
-            if opened or attempt == 2 or exc.code != 503:
+            if attempt == 2 or exc.code != 503:
                 raise
+            when = "after its first chunk" if opened else "before its first chunk"
             left = budget.remaining()
             if left < SYNTHESIZER_RETRY_WAIT_SECONDS + SYNTHESIZER_MIN_READ_SECONDS:
                 logger.warning(
-                    "Synthesizer got a 503 before its first chunk with %.1fs left, too little "
-                    "for another %.0fs read; not retrying",
+                    "Synthesizer got a 503 %s with %.1fs left, too little for another %.0fs "
+                    "read; not retrying",
+                    when,
                     left,
                     SYNTHESIZER_MIN_READ_SECONDS,
                 )
                 raise
             logger.warning(
-                "Synthesizer got a 503 before its first chunk; retrying in %.0fs, %.1fs left",
+                "Synthesizer got a 503 %s; retrying in %.0fs, %.1fs left",
+                when,
                 SYNTHESIZER_RETRY_WAIT_SECONDS,
                 left,
             )
         finally:
             stream.close()
 
+        if opened:
+            # Before the wait, so the reader learns why their prose went at once.
+            yield RESTART
         budget.cancel.wait(SYNTHESIZER_RETRY_WAIT_SECONDS)
         if budget.stopped():
             raise BriefingStoppedError(
@@ -581,6 +610,12 @@ def synthesizer_node(state: AgentState, config: RunnableConfig | None = None) ->
     stopped = False
     try:
         for chunk in stream:
+            if chunk is RESTART:
+                # Gemini cut the first stream off with a 503 and a second is on its way: the
+                # prose so far is thrown away here and, by this write, on the reader's page.
+                chunks.clear()
+                writer({"kind": "briefing_reset", "reason": MODEL_BUSY})
+                continue
             # `.text`, not `.content`: Gemini 3 returns content as a list of blocks, and a
             # Briefing is a string. `.text` flattens to it for every content shape.
             text = chunk.text
@@ -622,6 +657,9 @@ def synthesizer_node(state: AgentState, config: RunnableConfig | None = None) ->
         return {
             "briefing": partial,
             "briefing_truncated": True,
+            # Named to the reader only when it is Gemini's overload: any other failure here
+            # could as well be ours, and the page keeps its plain note for it.
+            "briefing_truncated_by": MODEL_BUSY if gemini_overloaded(exc) else None,
             "current_step": "complete",
         }
     finally:

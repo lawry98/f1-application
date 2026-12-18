@@ -1,12 +1,18 @@
 import cachedSse from './fixtures/cached.sse?raw';
 import cleanSse from './fixtures/clean.sse?raw';
+import modelBusySse from './fixtures/model-busy.sse?raw';
 import quotaExhaustedSse from './fixtures/quota-exhausted.sse?raw';
+import restartedSse from './fixtures/restarted.sse?raw';
+import truncatedModelBusySse from './fixtures/truncated-model-busy.sse?raw';
 import truncatedSse from './fixtures/truncated.sse?raw';
 
 const FIXTURES = {
   'cached.sse': cachedSse,
   'clean.sse': cleanSse,
+  'model-busy.sse': modelBusySse,
   'quota-exhausted.sse': quotaExhaustedSse,
+  'restarted.sse': restartedSse,
+  'truncated-model-busy.sse': truncatedModelBusySse,
   'truncated.sse': truncatedSse,
 };
 
