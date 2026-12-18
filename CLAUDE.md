@@ -972,10 +972,21 @@ If it says `Using pnpm@10.x based on project creation date` instead, the build i
 `"*": false` would leave every `lc/…` and `dependabot/…/…` branch deploying a preview (measured
 with the repo's own minimatch; Vercel does not publish its matcher options, so the real test is the
 next push to an `lc/` branch). `deploymentEnabled` stops the deployment from being created at all.
-`ignoreCommand` stays as the backstop for CLI and dashboard deploys, which are not Git pushes, and
-it fails closed: with "Automatically expose System Environment Variables" off, `VERCEL_ENV` is
-empty and production is skipped too, every deployment `CANCELED`. A cancelled build still counts
-against Hobby's 100 deployments a day, which is why `ignoreCommand` alone was not enough.
+`ignoreCommand` stays as the backstop for CLI and dashboard deploys, which are not Git pushes. A
+cancelled build still counts against Hobby's 100 deployments a day, which is why `ignoreCommand`
+alone was not enough.
+
+**`ignoreCommand` fails open, because failing closed kept the site four merges behind.** It skips
+only a deployment it knows is not production: `[ -n "$VERCEL_ENV" ] && [ "$VERCEL_ENV" != production ]`.
+The first version, `[ "$VERCEL_ENV" != production ]`, skipped whenever `VERCEL_ENV` was not
+`production`, empty included, and every Git production build from the project's creation on
+2026-12-14 to 2026-12-18 came back `CANCELED` ("Canceled by Ignored Build Step", `target:
+production`, `buildSkipped: true`) with "Automatically expose System Environment Variables" on.
+Only the dashboard's import deploy, which runs no ignore step, ever built, so `/` kept naming the
+old model while Fly ran the new one. A cancelled build keeps no log, so what `VERCEL_ENV` held
+there is unknown. Check the Vercel status on a merge commit (`gh api
+repos/lawry98/f1-application/commits/<sha>/statuses`): `Deployment has completed`, not
+`Canceled by Ignored Build Step`. A green CI and a green Fly deploy say nothing about it.
 
 **`compress = false` in `fly.toml` looks like a typo and is load-bearing.** Fly's proxy compresses
 by default and buffers a response in order to compress it, which can hold back the briefing's SSE

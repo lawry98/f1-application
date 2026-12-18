@@ -47,11 +47,12 @@ describe('vercel.json', () => {
     expect(ignoreCommandExit(env)).toBe(0);
   });
 
-  it('has an ignoreCommand that fails closed when VERCEL_ENV is not exposed', () => {
-    // On purpose: with system env vars unexposed even production is skipped, and the wizard
-    // checks that setting (spec R4).
-    expect(ignoreCommandExit()).toBe(0);
-    expect(ignoreCommandExit('')).toBe(0);
+  it('has an ignoreCommand that builds when VERCEL_ENV is not there to read', () => {
+    // It used to fail closed, and every Git production build from the project's creation on
+    // 2026-12-14 to 2026-12-18 was CANCELED by it, with the exposure setting on: the site served
+    // the import deploy for four merges. Only a deployment known not to be production is skipped.
+    expect(ignoreCommandExit()).toBe(1);
+    expect(ignoreCommandExit('')).toBe(1);
   });
 });
 
