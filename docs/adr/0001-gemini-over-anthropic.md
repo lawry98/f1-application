@@ -63,3 +63,9 @@ there is nothing to degrade *to*.
 
 [ADR-0006](0006-drop-the-llm-planner.md) removed the planner's Gemini call, so a briefing now costs
 one request, not two. The planner fallback described above went with it.
+
+## Amended 2026-12-18: Gemini 3.5 Flash-Lite
+
+[ADR-0007](0007-synthesize-with-flash-lite.md) moved the synthesizer from `gemini-3.6-flash` to
+`gemini-3.5-flash-lite`, after 3.6 Flash stopped answering on the free tier. Gemini over Anthropic
+stands, for the same cost reasons.

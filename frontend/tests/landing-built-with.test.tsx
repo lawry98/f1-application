@@ -30,7 +30,7 @@ const STACK_LABELS = [
   'FastF1',
   'OpenF1',
   'LangGraph',
-  'Gemini 3.6 Flash',
+  'Gemini 3.5 Flash-Lite',
   'OpenWeather',
   'Tavily',
   'Next.js 16',

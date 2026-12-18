@@ -6,7 +6,7 @@ An AI-powered F1 race weekend briefing generator that provides comprehensive pre
 
 - **Comprehensive Race Analysis**: Track profiles, recent results, circuit history
 - **The right moment**: an upcoming race is briefed as of today; a race already run gets the pre-race briefing a reader saw before its weekend, with nothing after its first session ([ADR-0004](docs/adr/0004-past-races-brief-as-of-the-weekend.md))
-- **AI-Powered Insights**: Gemini 3.6 Flash synthesizes data into expert-level briefings
+- **AI-Powered Insights**: Gemini 3.5 Flash-Lite synthesizes data into expert-level briefings
 - **Multi-Source Data**: race results and standings (OpenF1, FastF1), web search (Tavily), weather forecasts (OpenWeather)
 - **Agent Transparency**: View the tool execution trace for each briefing
 - **Saved examples**: when a live briefing cannot run — the cost guard is busy, the deadline passes, the backend is down — `/briefing` offers a saved, fact-checked example for that race, and "See an example briefing" opens one for anyone who only wants to look
@@ -20,7 +20,7 @@ An AI-powered F1 race weekend briefing generator that provides comprehensive pre
 ### Backend
 - **Python 3.12** with FastAPI + Uvicorn
 - **LangGraph** for agent orchestration (4-node pipeline)
-- **LangChain + Google Gemini** (`gemini-3.6-flash`)
+- **LangChain + Google Gemini** (`gemini-3.5-flash-lite`, [ADR-0007](docs/adr/0007-synthesize-with-flash-lite.md))
 - **FastF1** for schedules, circuit history and race results before 2023
 - **OpenF1** for race results and derived standings, 2023 onward
 - **Tavily API** for news search
@@ -482,7 +482,7 @@ app with its quotes. `make dev` strips them, so a key that works there can fail 
 
 ## Credits
 
-- **Gemini 3.6 Flash** by Google — AI reasoning and synthesis
+- **Gemini 3.5 Flash-Lite** by Google — AI synthesis
 - **FastF1** — Python library for F1 telemetry data
 - **Tavily** — Web search API
 - **OpenWeather** — Weather forecast API

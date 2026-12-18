@@ -81,11 +81,16 @@ means editing code. That is deliberate: the prompts are written against a specif
 (`SYNTHESIZER_PROMPT` demands a six-section structure), so
 a model change should go through a diff, not an env var.
 
-**There is no temperature setting, and that is not an oversight.** `gemini-3.6-flash` uses
-fixed sampling defaults and *ignores* a `temperature` argument — passing one changes nothing
-and makes the client emit a `UserWarning` on every construction. Gemini 3 is optimised for its
-default sampling regardless, and Google warns that lowering temperature risks looping or
-degraded reasoning. Do not add one back because the synthesizer writes prose.
+The model is `gemini-3.5-flash-lite`, not Flash ([ADR-0007](docs/adr/0007-synthesize-with-flash-lite.md)):
+on 2026-12-18 `gemini-3.6-flash` sent no first byte in 110s and `gemini-3.8-flash` answered 503,
+while Flash-Lite wrote a whole briefing in 9.0s. The site's copy names the model, and
+`frontend/tests/model-name.test.ts` reads `LLM_MODEL` out of `config.py` and fails on drift.
+
+**There is no temperature setting, and that is not an oversight.** Gemini 3 is optimised for its
+default sampling, and Google warns that lowering temperature risks looping or degraded
+reasoning. `gemini-3.6-flash` *ignored* a `temperature` argument outright — passing one changed
+nothing and made the client emit a `UserWarning` on every construction. Do not add one back
+because the synthesizer writes prose.
 
 Frontend: `NEXT_PUBLIC_API_URL` in `frontend/.env.local`, defaults to `http://localhost:8000`.
 `NEXT_PUBLIC_SITE_URL` is the deployed origin, read only in `lib/site.ts`; it becomes

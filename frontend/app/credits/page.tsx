@@ -327,7 +327,7 @@ export default function CreditsPage() {
                 <ul className="space-y-1.5 text-sm text-zinc-400">
                   <li>Python &amp; FastAPI</li>
                   <li>LangChain &amp; LangGraph</li>
-                  <li>Gemini 3.6 Flash (Google)</li>
+                  <li>Gemini 3.5 Flash-Lite (Google)</li>
                   <li>FastF1</li>
                   <li>OpenF1 API</li>
                   <li>Tavily API</li>

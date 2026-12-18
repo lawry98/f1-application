@@ -190,7 +190,7 @@ export function LandingFooter({ next = DEFAULT_NEXT }: LandingFooterProps = {}) 
               </a>
               . F1 car model CC BY 4.0.
             </p>
-            <p>Built with Gemini 3.6 Flash &middot; Not affiliated with Formula 1 or the FIA.</p>
+            <p>Built with Gemini 3.5 Flash-Lite &middot; Not affiliated with Formula 1 or the FIA.</p>
           </div>
         </div>
       </div>
