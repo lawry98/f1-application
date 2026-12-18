@@ -28,7 +28,7 @@ const STEPS = [
     number: '03',
     title: 'Gemini synthesizes',
     description:
-      'Gemini 3.6 Flash reads all gathered data and synthesizes it into a structured, insightful briefing — not a data dump, but coherent analysis calibrated for the race weekend ahead.',
+      'Gemini 3.5 Flash-Lite reads all gathered data and synthesizes it into a structured, insightful briefing — not a data dump, but coherent analysis calibrated for the race weekend ahead.',
   },
   {
     number: '04',

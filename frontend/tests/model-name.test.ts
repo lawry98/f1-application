@@ -24,12 +24,16 @@ function backendModel(): string | undefined {
   return /^LLM_MODEL: str = "([^"]+)"$/m.exec(source)?.[1];
 }
 
-/** `gemini-3.6-flash` → `Gemini 3.6 Flash`, the way Google writes its model IDs as names. */
+/**
+ * `gemini-3.6-flash` → `Gemini 3.6 Flash`, `gemini-3.5-flash-lite` → `Gemini 3.5 Flash-Lite`: the
+ * way Google writes its model IDs as names, where the Lite suffix keeps its hyphen.
+ */
 function displayName(modelId: string): string {
   return modelId
     .split('-')
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
+    .join(' ')
+    .replace(/ Lite$/, '-Lite');
 }
 
 /**

@@ -65,3 +65,9 @@ chunk is still retried once, but only while the 2s wait leaves `SYNTHESIZER_MIN_
   of one second. A run with under a millisecond left can overrun by at most that second.
 - When Gemini's latency returns to October's levels, briefings simply finish sooner. Nothing
   needs to be tuned back.
+
+## Amended 2026-12-18
+
+This shipped, and Gemini 3.6 Flash then sent no first chunk within the run's remaining 85s.
+[ADR-0007](0007-synthesize-with-flash-lite.md) moved the synthesizer to `gemini-3.5-flash-lite`.
+The budget-bounded read is unchanged.

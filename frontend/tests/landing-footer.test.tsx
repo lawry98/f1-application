@@ -36,7 +36,7 @@ describe('LandingFooter', () => {
 
     expect(text).toContain('Data from FastF1, OpenF1 & OpenWeather. F1 car model CC BY 4.0.');
     expect(text).toContain(
-      'Built with Gemini 3.6 Flash · Not affiliated with Formula 1 or the FIA.',
+      'Built with Gemini 3.5 Flash-Lite · Not affiliated with Formula 1 or the FIA.',
     );
   });
 

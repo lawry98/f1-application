@@ -4,7 +4,7 @@ const TECH_STACK = [
   { label: 'FastF1', note: 'Schedules & circuit history' },
   { label: 'OpenF1', note: 'Results & standings' },
   { label: 'LangGraph', note: 'Agent orchestration' },
-  { label: 'Gemini 3.6 Flash', note: 'Synthesis & analysis' },
+  { label: 'Gemini 3.5 Flash-Lite', note: 'Synthesis & analysis' },
   { label: 'OpenWeather', note: 'Weather forecasts' },
   { label: 'Tavily', note: 'News & web search' },
   { label: 'Next.js 16', note: 'Frontend framework' },

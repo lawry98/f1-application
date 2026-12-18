@@ -12,14 +12,16 @@ logger = logging.getLogger(__name__)
 # ── LLM ─────────────────────────────────────────────────────────────────────
 
 GOOGLE_API_KEY: str = os.getenv("GOOGLE_API_KEY", "")
-LLM_MODEL: str = "gemini-3.6-flash"
+# Flash-Lite, not Flash: on 2026-12-17/18 gemini-3.6-flash gave no first byte in 110s even for
+# a 7-token prompt and gemini-3.8-flash answered 503 "high demand", while this model answered in
+# 0.5s and wrote a whole briefing in 9.0s end to end. ADR-0007 has the measurements.
+LLM_MODEL: str = "gemini-3.5-flash-lite"
 
-# There is deliberately no LLM_TEMPERATURE here. gemini-3.6-flash uses fixed sampling
-# defaults and *ignores* a temperature argument entirely — passing one changes nothing and
-# makes the client log a UserWarning on every construction. Gemini 3 is optimised for its
-# default sampling in any case, and Google warns that lowering temperature risks looping or
-# degraded reasoning, so there is nothing to tune here even where the knob is honoured.
-# Do not reintroduce one for the synthesizer's prose.
+# There is deliberately no LLM_TEMPERATURE here. Gemini 3 models are optimised for their default
+# sampling, and Google warns that lowering temperature risks looping or degraded reasoning.
+# gemini-3.6-flash, measured, *ignored* a temperature argument entirely — passing one changed
+# nothing and made the client log a UserWarning on every construction. Do not reintroduce one for
+# the synthesizer's prose.
 
 # Constants rather than env vars for the same reason LLM_MODEL is: they are sized against the
 # briefing deadline below, so changing one means redoing this arithmetic in a diff.

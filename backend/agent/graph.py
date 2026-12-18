@@ -97,7 +97,7 @@ def clear_result_cache() -> None:
         _result_cache.clear()
 
 
-# No temperature argument — gemini-3.6-flash uses fixed sampling defaults and ignores one.
+# No temperature argument — Gemini 3 models are tuned for their default sampling.
 # See the note in config.py, which also carries the timeout arithmetic. `max_retries` is the
 # SDK's attempt count, first request included, not a count of retries. The timeout is only a
 # bound for a call that passes none: the synthesizer passes the run's remaining time. The header
