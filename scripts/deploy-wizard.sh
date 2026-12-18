@@ -1076,12 +1076,12 @@ fi
 part "Vercel — system environment variables"
 step "On the project's Environment Variables page, look for the checkbox \"Enable access to"
 say  "  System Environment Variables\" (older wording: \"Automatically expose System Environment Variables\")."
-say "It is on by default for new projects. frontend/vercel.json's ignoreCommand reads VERCEL_ENV,"
-say "so with it off every deployment, production included, ends CANCELED."
+say "It is on by default for new projects. frontend/vercel.json's ignoreCommand reads VERCEL_ENV"
+say "to skip preview deployments; with it off, previews made from the CLI or dashboard build too."
 if confirm "Is it ticked?"; then
   ok "system environment variables are exposed"
 else
-  bad "system environment variables are off: tick the box, save, and redeploy production"
+  bad "system environment variables are off: tick the box and save, so CLI and dashboard previews stay skipped"
 fi
 
 part "Vercel — the build log (V1)"
@@ -1100,7 +1100,7 @@ else
   pause "Press Enter once that is done, or to go on without it."
 fi
 confirm "Is the production deployment Ready (built and serving)?" \
-  || halt "The site is not up. CANCELED means the system environment variables are off; otherwise its Build Logs say why. Fix it, redeploy, then re-run and answer y to 'already imported'."
+  || halt "The site is not up. CANCELED means frontend/vercel.json's ignoreCommand skipped it (CLAUDE.md, Deploying); otherwise its Build Logs say why. Fix it, redeploy, then re-run and answer y to 'already imported'."
 
 part "Vercel — AI model training (optional)"
 say "Vercel may train AI models on a Hobby team's content unless the team opts out."

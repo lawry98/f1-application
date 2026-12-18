@@ -6,5 +6,5 @@
       "main": true
     }
   },
-  "ignoreCommand": "[ \"$VERCEL_ENV\" != production ]"
+  "ignoreCommand": "[ -n \"$VERCEL_ENV\" ] && [ \"$VERCEL_ENV\" != production ]"
 }
