@@ -1251,6 +1251,21 @@ def test_the_synthesizer_is_told_a_past_race_is_briefed_from_before_its_weekend(
 
 
 @freeze_time("2026-09-30T09:00:00")
+def test_weather_watch_says_what_to_write_when_a_past_race_gathered_no_weather(fake_llm):
+    """A past race runs no weather tool, so the tool's own statuses never reach the prompt.
+    With only those two cases spelled out, Flash-Lite wrote Abu Dhabi 2026 up as "not in the
+    forecast yet (available from 2026-12-04)" — its as-of date passed off as available_from.
+    The section has to name the race context's own words for that case."""
+    from agent.prompts import SYNTHESIZER_PROMPT
+
+    weather_watch = SYNTHESIZER_PROMPT.split("## Weather Watch")[1].split("## Predictions")[0]
+    system, _ = _synthesizer_prompt(fake_llm, make_race_info(is_upcoming=False))
+
+    assert '"Not gathered"' in weather_watch
+    assert "- Not gathered for a race that has been run: weather forecast" in system
+
+
+@freeze_time("2026-09-30T09:00:00")
 def test_a_track_with_no_circuit_file_is_named_as_unknown_not_guessed(fake_llm):
     system, _ = _synthesizer_prompt(
         fake_llm, make_race_info(track_id=None, circuit_name=None, circuit_length_m=None)

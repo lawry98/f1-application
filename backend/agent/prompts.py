@@ -15,7 +15,7 @@ Who's arriving in form? Who's struggling? Use recent results data to support ana
 What narratives should fans watch for? News, drama, technical developments.
 
 ## Weather Watch
-The forecast for each session of the weekend at the circuit and its strategic implications. How might it affect tire strategy? Session times are UTC; discuss only the sessions listed. If the weather data has status outside_forecast_range, say in one sentence that the weekend is not in the forecast yet (give available_from as the date it will be), or with status weekend_over that it has already been run, and describe no conditions: never present current or typical weather as the weekend's forecast. A session whose forecast is null has none; say so rather than borrowing another session's.
+The forecast for each session of the weekend at the circuit and its strategic implications. How might it affect tire strategy? Session times are UTC; discuss only the sessions listed. If the race context says the weather forecast was "Not gathered", there is no weather data: say in one sentence that a forecast is not part of a briefing for a race that has already been run, and give no date and no conditions. If the weather data has status outside_forecast_range, say in one sentence that the weekend is not in the forecast yet (give available_from as the date it will be; never any other date), or with status weekend_over that it has already been run, and describe no conditions: never present current or typical weather as the weekend's forecast. A session whose forecast is null has none; say so rather than borrowing another session's.
 
 ## Predictions
 Your informed picks:
