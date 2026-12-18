@@ -66,7 +66,7 @@ This pattern appears uniformly across all 7 tools. The synthesizer receives fail
 The streaming endpoint's `event_generator` is a single-layer async generator: it iterates
 `agent.astream(initial_state, stream_mode=["updates", "custom"])` with `async for` and translates
 what comes out into SSE events with typed event names (`status`, `tool_plan`, `race_info`,
-`tool_result`, `briefing_delta`, `briefing`, `complete`, `error`).
+`tool_result`, `briefing_delta`, `briefing_reset`, `briefing`, `complete`, `error`).
 
 Asking for two stream modes changes the shape of what `astream` yields: **`(mode, payload)`
 tuples**, not the bare `{node_name: partial_state}` dicts a single mode produces. The generator
@@ -75,7 +75,7 @@ switches on `mode` first.
 - `"updates"` → `{node_name: partial_state}`, one per completed node, as before.
 - `"custom"` → whatever a node wrote with `get_stream_writer()`, arriving *while* that node runs.
   Payloads carry a `kind` discriminator, switched on inside the `custom` branch: `briefing_delta`
-  from `synthesizer_node`, and `tool_result` from `tool_executor_node` — one per tool the instant
+  and `briefing_reset` from `synthesizer_node`, and `tool_result` from `tool_executor_node` — one per tool the instant
   it completes, rather than as a batch when the node returns.
 
 **Deltas and tool results both come from the node, not the transport.** `synthesizer_node` iterates
@@ -107,9 +107,10 @@ progress UI decorative. A change here that reintroduces buffering will pass ever
 - `tool_result` -> `{tool: string, success: boolean, cached: boolean}` (one per tool, emitted from
   `tool_executor_node`'s writer as each finishes — not batched from the node's return)
 - `briefing_delta` -> `{content: string}` (one increment of the briefing; no semantic boundaries — a delta may be a fraction of a word)
-- `briefing` -> `{content: string, truncated: boolean}` (the full markdown briefing). It no longer means "the briefing is complete" — `truncated` says that. It is retained as a reconciliation anchor: `lib/api.ts` silently swallows malformed frames, so without it a dropped delta would corrupt the rendered document undetectably.
+- `briefing_reset` -> `{reason: "model_busy"}` (Gemini answered 503 part way through the prose and the synthesizer is writing the briefing again: drop every delta before this one, painted or still buffered — ADR-0002, as amended 2026-12-18)
+- `briefing` -> `{content: string, truncated: boolean, reason?: "model_busy"}` (the full markdown briefing; `reason` only on a truncation Gemini's 503 caused). It no longer means "the briefing is complete" — `truncated` says that. It is retained as a reconciliation anchor: `lib/api.ts` silently swallows malformed frames, so without it a dropped delta would corrupt the rendered document undetectably.
 - `complete` -> `{message: "Briefing complete"}` (fires on a truncated run too; `error` does not)
-- `error` -> `{message: string, code?: "deadline" | "daily_cap"}` (generic text — internal exception details are logged, never sent to the client). `daily_cap` — Gemini's daily quota spent mid-run — also carries the cost guard's `retry_after_seconds` and `limit`, and the page renders it as the guard's notice
+- `error` -> `{message: string, code?: "deadline" | "daily_cap" | "model_busy"}` (generic text — internal exception details are logged, never sent to the client). `model_busy` is a 503 before any prose that could not be retried; the page says it is Google's overload. `daily_cap` — Gemini's daily quota spent mid-run — also carries the cost guard's `retry_after_seconds` and `limit`, and the page renders it as the guard's notice
 
 **The frontend coalesces deltas rather than rendering each one.** See §8 — the wire deliberately carries every delta, and batching is a rendering decision made in `use-briefing.ts`.
 

@@ -182,11 +182,17 @@ export async function* streamBriefing(
               case 'briefing_delta':
                 yield { type: 'briefing_delta', data: parsed as { content: string } };
                 break;
+              case 'briefing_reset':
+                yield {
+                  type: 'briefing_reset',
+                  data: parsed as Extract<StreamEvent, { type: 'briefing_reset' }>['data'],
+                };
+                break;
               case 'briefing':
                 finished = true;
                 yield {
                   type: 'briefing',
-                  data: parsed as { content: string; truncated: boolean },
+                  data: parsed as Extract<StreamEvent, { type: 'briefing' }>['data'],
                 };
                 break;
               case 'complete':

@@ -61,6 +61,7 @@ export function BriefingChat({ exampleId = null }: BriefingChatProps) {
     raceInfo,
     briefing,
     truncated,
+    truncatedReason,
     interrupted,
     toolTrace,
     toolPlan,
@@ -300,7 +301,13 @@ export function BriefingChat({ exampleId = null }: BriefingChatProps) {
 
       {live && briefing && (
         <>
-          <BriefingCard race={race} briefing={briefing} truncated={truncated} loading={loading} />
+          <BriefingCard
+            race={race}
+            briefing={briefing}
+            truncated={truncated}
+            truncatedReason={truncatedReason}
+            loading={loading}
+          />
           {interrupted && (
             <InterruptedNote
               hasProse

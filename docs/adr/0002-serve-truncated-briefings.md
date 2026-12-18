@@ -88,3 +88,20 @@ after the first Delta is a truncated briefing like any other failure there.
 the only LLM-calling node and the planner-side degradation above no longer exists. Truncation is
 unchanged. A spent Gemini day is now found by the synthesizer before its first Delta and ends the
 run exactly as above, after the tools have run rather than before them.
+
+## Amended 2026-12-18: a 503 after prose restarts the briefing
+
+On Gemini 3.5 Flash-Lite ([ADR-0007](0007-synthesize-with-flash-lite.md)) a 503 "high demand" came
+part way through two briefings in three, and each went through when the reader asked again by
+hand, spending one of their five an hour. The objection to retrying after the first Delta was that
+a second stream would write the briefing again behind the prose already on screen. A
+`briefing_reset` event answers it: the synthesizer yields a restart marker, writes
+`briefing_reset` with `reason: "model_busy"`, and the page drops every Delta before it, painted or
+not, before the second stream's arrive. It is the same single retry the 503 already had before the
+first Delta, under the same rule: only while its wait still leaves a worthwhile read.
+
+Truncation is otherwise unchanged. A 503 the retry cannot take after prose is still a Truncated
+Briefing, and every other failure there still is too. The `briefing` event now carries
+`reason: "model_busy"` when a 503 caused the truncation, and the error event before any prose
+carries `code: "model_busy"`, so the page can say it is Google's overload and not our failure. Only
+a 503 is named, because any other failure could as well be ours.

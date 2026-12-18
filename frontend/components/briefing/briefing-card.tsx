@@ -12,7 +12,9 @@ import {
   type RevealSlot,
 } from '@/components/briefing/reveal-ordinal';
 import { formatCapturedDate } from '@/lib/briefing-examples';
+import { MODEL_BUSY_TRUNCATED } from '@/lib/constants';
 import { cn } from '@/lib/utils';
+import type { TruncationReason } from '@/types';
 
 /**
  * The slice of react-markdown's `node` prop this file reads.
@@ -216,6 +218,8 @@ interface BriefingCardProps {
   briefing: string;
   /** Whether synthesis stopped partway, leaving the prose unfinished. */
   truncated?: boolean;
+  /** Why, when the server could say: Gemini's overload gets a note that names Google. */
+  truncatedReason?: TruncationReason | null;
   /**
    * Whether the stream is still writing. Drives spec rule 3 — the final block renders bare,
    * because a bar over a paragraph that grows every 80 ms re-wipes twelve times a second.
@@ -236,6 +240,7 @@ export function BriefingCard({
   race,
   briefing,
   truncated,
+  truncatedReason = null,
   loading = false,
   savedExample,
 }: BriefingCardProps) {
@@ -311,7 +316,9 @@ export function BriefingCard({
           */}
           {truncated && (
             <p className="mt-6 border-t border-zinc-800 pt-4 text-sm italic text-zinc-400">
-              This briefing stopped early — the rest could not be generated.
+              {truncatedReason === 'model_busy'
+                ? MODEL_BUSY_TRUNCATED
+                : 'This briefing stopped early — the rest could not be generated.'}
             </p>
           )}
         </CardContent>

@@ -11,6 +11,20 @@ export const GENERIC_BRIEFING_ERROR =
 export const BRIEFING_DEADLINE_ERROR = 'This briefing took too long and was stopped. Try again.';
 
 /**
+ * Gemini's 503 "high demand" is the one failure the page puts down to Google by name: the model
+ * is overloaded, and the same request goes through once it is not. Readers took the plain
+ * wording for our failure. One line for each moment it can land: while the server writes the
+ * briefing again (the loader's status line), under prose it cut short, and in the error box when
+ * it stopped the run before any prose. Keyed on the server's `reason` / `code`, never its text.
+ */
+export const MODEL_BUSY_RESTART =
+  "Google's Gemini model is overloaded and stopped partway, so the briefing is being written again…";
+export const MODEL_BUSY_TRUNCATED =
+  "This briefing stopped early: Google's Gemini model is overloaded right now. That is on Google's side, not ours. Try again in a minute.";
+export const MODEL_BUSY_ERROR =
+  "Google's Gemini model is overloaded right now, so this briefing could not be written. That is on Google's side, not ours. Try again in a minute.";
+
+/**
  * Shown when the stream ended before its terminal event — the connection dropped, and the server
  * never said the run was over. Worded apart from the truncation note in `briefing-card.tsx` on
  * purpose: that one is the server *knowing* the prose stopped short (ADR-0002), and "try again"

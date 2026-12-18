@@ -186,7 +186,7 @@ in one run and over 30s in the next, which ended on the error event with most of
 google-genai reads 0 as "none", so `_read_seconds` never passes less than `MIN_READ_SECONDS`. The
 client makes one attempt, because the SDK's retry repeats a ReadTimeout whatever
 `http_status_codes` says and never looks at the deadline. So `_synthesis_stream` retries a 503
-itself, once, before the first chunk, and only while its 2s wait still leaves
+itself, once a run, before the first chunk or after it, and only while its 2s wait still leaves
 `SYNTHESIZER_MIN_READ_SECONDS` (30s) — a shorter read would most likely only spend another of the
 day's requests. `config.py` carries the source citations and the arithmetic, a test checks that a
 fan-out at its cap still leaves a whole minimum read, and others read the header, the read timeout
@@ -255,10 +255,20 @@ returns the partial briefing with `briefing_truncated: True` and `current_step: 
 while a failure before the first chunk still raises — a spent day as `DailyQuotaExhaustedError`,
 everything else as itself. That includes a 503 the retry above cannot
 take — a second one, or one with under 32s of the run left — and every other failure: a 429, a
-500 and a ReadTimeout are never retried. A 503 after the first chunk is truncation, not a retry,
-because a second stream would write the briefing again behind the prose already on screen. That
-bare `except` around an LLM call followed by a "complete" step is deliberate and looks wrong on
-sight — read [ADR-0002](docs/adr/0002-serve-truncated-briefings.md) before changing it.
+500 and a ReadTimeout are never retried. That bare `except` around an LLM call followed by a
+"complete" step is deliberate and looks wrong on sight — read
+[ADR-0002](docs/adr/0002-serve-truncated-briefings.md) before changing it.
+
+**A 503 after the first chunk restarts the briefing, and the page is told first.** Flash-Lite
+answered 503 "high demand" part way through two briefings in three on 2026-12-18. The reader has
+that prose on screen, so `_synthesis_stream` yields `RESTART` before the second stream, the node
+drops its chunks and writes `briefing_reset`, the route clears its own backstop copy of the prose
+and forwards the event, and `use-briefing` empties the painted prose *and* the unpainted buffer —
+miss the buffer and the first attempt's last delta paints in front of the second. A 503 that cannot
+be retried after prose is a truncation with `briefing_truncated_by: "model_busy"`, served as
+`reason` on the `briefing` event; before any prose it is an `error` with `code: "model_busy"`. The
+page words all three (`MODEL_BUSY_*` in `lib/constants.ts`) as Google's overload, not our failure;
+only a 503 gets that, because any other failure could as well be ours.
 
 **Read `response.text`, never `response.content`.** Gemini 3 returns `.content` as a *list of
 content blocks*, not a string. Using `.content` hands the API a list where a Briefing string is

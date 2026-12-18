@@ -47,4 +47,7 @@ class AgentState(TypedDict):
     # failed. Named for its subject because the state dict is flat — bare ``truncated``
     # would not say truncated-what. See ADR-0002.
     briefing_truncated: bool
+    # Why ``briefing`` stopped short, when the reader can be told: ``"model_busy"`` for Gemini's
+    # 503 "high demand". Absent or ``None`` for any other truncation.
+    briefing_truncated_by: str | None
     current_step: str

@@ -10,7 +10,7 @@ Putting them here would mean routing them through a boundary that cannot tell
 the difference, and the whole point of this module is that the boundary does not
 have to.
 
-Six constants rather than one because the copy has to match what failed:
+Several constants rather than one because the copy has to match what failed:
 "Something went wrong generating this briefing" is wrong for a season calendar
 fetch, where no briefing is being generated at all.
 
@@ -38,4 +38,12 @@ BRIEFING_DEADLINE_ERROR: str = "This briefing took too long and was stopped. Ple
 # this text is for any client that reads only the message.
 BRIEFING_DAILY_CAP_ERROR: str = (
     "Today's briefing budget is used up. Please try again once it resets."
+)
+
+# Sent with `code: "model_busy"` on the stream's error event when Gemini answered 503 "high
+# demand" before any prose and the synthesizer could not ask again. Said to be Google's because it
+# is: the model is overloaded, and the same request goes through once it is not.
+MODEL_BUSY_ERROR: str = (
+    "Google's Gemini model is overloaded right now, so this briefing could not be written. "
+    "That is on Google's side, not ours. Please try again in a minute."
 )

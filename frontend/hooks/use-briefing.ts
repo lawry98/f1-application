@@ -3,8 +3,13 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { BriefingRequestError, positiveNumber, streamBriefing } from '@/lib/api';
 import { isRejectionCode, type BriefingNotice } from '@/lib/briefing-notice';
-import { BRIEFING_DEADLINE_ERROR, GENERIC_BRIEFING_ERROR } from '@/lib/constants';
-import type { RaceInfo, ToolResult } from '@/types';
+import {
+  BRIEFING_DEADLINE_ERROR,
+  GENERIC_BRIEFING_ERROR,
+  MODEL_BUSY_ERROR,
+  MODEL_BUSY_RESTART,
+} from '@/lib/constants';
+import type { RaceInfo, ToolResult, TruncationReason } from '@/types';
 
 /** How often a pending notice's countdown repaints. */
 const COUNTDOWN_TICK_MS = 1000;
@@ -53,6 +58,8 @@ export interface BriefingState {
   briefing: string;
   /** Whether synthesis stopped partway, leaving `briefing` unfinished. */
   truncated: boolean;
+  /** Why it stopped, when the server could say — Gemini's overload. `null` otherwise. */
+  truncatedReason: TruncationReason | null;
   /**
    * The stream ended before its terminal event — `briefing` or `error` — arrived: the connection
    * dropped. `briefing` keeps whatever prose had arrived, which may be none. Not `truncated`,
@@ -97,6 +104,7 @@ export function useBriefing(): UseBriefingReturn {
   const [raceInfo, setRaceInfo] = useState<RaceInfo | null>(null);
   const [briefing, setBriefing] = useState('');
   const [truncated, setTruncated] = useState(false);
+  const [truncatedReason, setTruncatedReason] = useState<TruncationReason | null>(null);
   const [interrupted, setInterrupted] = useState(false);
   const [toolTrace, setToolTrace] = useState<ToolResult[]>([]);
   const [toolPlan, setToolPlan] = useState<string[]>([]);
@@ -162,6 +170,7 @@ export function useBriefing(): UseBriefingReturn {
         viewCleared = true;
         setBriefing('');
         setTruncated(false);
+        setTruncatedReason(null);
         setInterrupted(false);
         setRace('');
         setRaceInfo(null);
@@ -212,6 +221,14 @@ export function useBriefing(): UseBriefingReturn {
                 setBriefing(bufferRef.current);
               }, FLUSH_INTERVAL_MS);
             }
+          } else if (event.type === 'briefing_reset') {
+            // Gemini cut the first attempt off and the server is writing the briefing again:
+            // the prose so far goes, painted or still in the buffer, and the loader says why
+            // until the second attempt's first delta replaces it.
+            cancelFlush();
+            bufferRef.current = '';
+            setBriefing('');
+            setStatusMessage(MODEL_BUSY_RESTART);
           } else if (event.type === 'briefing') {
             // The terminal event is the authoritative full text, not one more
             // increment: painting it *replaces* the accumulated prose, which is
@@ -224,6 +241,7 @@ export function useBriefing(): UseBriefingReturn {
             cancelFlush();
             setBriefing(event.data.content);
             setTruncated(Boolean(event.data.truncated));
+            setTruncatedReason(event.data.truncated ? (event.data.reason ?? null) : null);
             setStatusMessage('');
             setStep('');
           } else if (event.type === 'error') {
@@ -236,9 +254,15 @@ export function useBriefing(): UseBriefingReturn {
               setNow(refusedAt);
               setNotice(noticeAt(code, wait, positiveNumber(event.data.limit), refusedAt));
             } else {
-              // The deadline is keyed on its code, so the page owns its wording; every other
-              // error event's message is already written for a reader.
-              setError(code === 'deadline' ? BRIEFING_DEADLINE_ERROR : event.data.message);
+              // The deadline and Gemini's overload are keyed on their codes, so the page owns
+              // their wording; every other error event's message is already written for a reader.
+              setError(
+                code === 'deadline'
+                  ? BRIEFING_DEADLINE_ERROR
+                  : code === 'model_busy'
+                    ? MODEL_BUSY_ERROR
+                    : event.data.message,
+              );
             }
           } else if (event.type === 'interrupted') {
             // No terminal event is coming to do the final flush, so this does it: the timer may
@@ -301,6 +325,7 @@ export function useBriefing(): UseBriefingReturn {
     raceInfo,
     briefing,
     truncated,
+    truncatedReason,
     interrupted,
     toolTrace,
     toolPlan,

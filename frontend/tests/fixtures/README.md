@@ -1,6 +1,6 @@
 # SSE fixtures
 
-`clean.sse`, `truncated.sse`, `cached.sse` and `quota-exhausted.sse` are **real bytes from the real FastAPI route**, not
+Every `.sse` file here is **real bytes from the real FastAPI route**, not
 hand-written approximations. Only the LangGraph agent was doubled when they were captured;
 the router, the SSE encoder and the payload construction are production code.
 
@@ -27,6 +27,12 @@ quota: it ends after the tools, with no prose, on an `error` event with `code: "
 same body a refusal at admission sends.
 Its guard runs on a fixed clock (`QUOTA_FIXTURE_NOW` in the script), so `retry_after_seconds` is
 the same 75600 on every regeneration.
+
+`restarted.sse` is a run Gemini cut off with a 503 part way through the prose: a `briefing_reset`
+event with `reason: "model_busy"`, then the whole briefing written again, so the deltas before the
+reset are not part of it. `truncated-model-busy.sse` is the same restart met by a second 503, a
+truncated `briefing` carrying `reason: "model_busy"`. `model-busy.sse` is a 503 before any prose: it
+ends on an `error` event with `code: "model_busy"`.
 
 # Standings and calendar fixtures
 
