@@ -78,7 +78,7 @@ upstream to earn a 401.
 
 `LLM_MODEL` is a **hardcoded constant** in `config.py`, not an env var — changing the model
 means editing code. That is deliberate: the prompts are written against a specific model
-(`PLANNER_PROMPT` demands a bare JSON array, `SYNTHESIZER_PROMPT` a six-section structure), so
+(`SYNTHESIZER_PROMPT` demands a six-section structure), so
 a model change should go through a diff, not an env var.
 
 **There is no temperature setting, and that is not an oversight.** `gemini-3.6-flash` uses
@@ -174,16 +174,18 @@ header cut every synthesis off with a 504 exactly 15.0s in, served as a truncate
 SDK sends its own only when the request has none, so `agent/graph.py` sets the header to
 `BRIEFING_DEADLINE_SECONDS`, spelled `X-Server-Timeout` exactly: the SDK's check is
 case-sensitive, and any other spelling goes out beside its 15. **The per-read timeout is the wait
-for the first byte, which is the model's thinking time**, so the two nodes get different pairs:
-the client carries the planner's (2 attempts × 15s), and the synthesizer passes its own to
-`.stream()` (1 × 30s) — its first chunk took 9.1s in one run and outlasted both 15s attempts in
-the next. Two 30s attempts would need a 119s deadline, and the SDK's retry cannot be narrowed to
-a 503: it repeats a ReadTimeout whatever `http_status_codes` says. So `_synthesis_stream` retries a
-503 itself, once, before the first chunk, and only while its 2s wait plus a whole 30s read still
-fit the run's remaining time — which is why the retry adds nothing to the worst-case sum.
-`config.py` carries the source citations and the deadline arithmetic, a test re-does the sum per
-call, and others read the header, the read timeout and the attempt count off each node's outgoing
-request.
+for the first byte, which is the model's thinking time, and it is whatever the run has left**
+(ADR-0006). A fixed 30s read was fine when the first chunk took 9.1s; on 2026-12-17 it took 26.8s
+in one run and over 30s in the next, which ended on the error event with most of its 90s unspent.
+**A timeout under a millisecond is no timeout at all**: langchain sends whole milliseconds and
+google-genai reads 0 as "none", so `_read_seconds` never passes less than `MIN_READ_SECONDS`. The
+client makes one attempt, because the SDK's retry repeats a ReadTimeout whatever
+`http_status_codes` says and never looks at the deadline. So `_synthesis_stream` retries a 503
+itself, once, before the first chunk, and only while its 2s wait still leaves
+`SYNTHESIZER_MIN_READ_SECONDS` (30s) — a shorter read would most likely only spend another of the
+day's requests. `config.py` carries the source citations and the arithmetic, a test checks that a
+fan-out at its cap still leaves a whole minimum read, and others read the header, the read timeout
+and the attempt count off the outgoing request.
 
 **A spent Gemini day closes the guard until Pacific midnight.** Gemini's daily quota can run out
 before `BRIEFING_DAILY_CAP` does. A 429 is a spent day only when its `QuotaFailure` names a
@@ -196,7 +198,9 @@ reset: midnight in America/Los_Angeles, Google's, a constant in `agent/quota.py`
 guard's own day, which is UTC unless `BRIEFING_DAY_TZ` says otherwise: a UTC latch would hold a
 trip between 00:00 and 07:00 UTC for ~24h and reopen at UTC midnight onto a quota still spent.
 A spent day after prose is truncation as ever (ADR-0002) and
-closes nothing; the next run's planner finds it and closes the guard.
+closes nothing; the next run's synthesizer finds it before any prose and closes the guard. With no
+planner call, a spent day is found only after the tools have run — OpenF1 requests, and a Tavily
+credit for an upcoming race — but only on that one run.
 
 **The graph is not a flat pipeline.** It has four nodes, but `resolver` sits behind a
 conditional edge: when `state["current_step"] == "error"` it routes straight to `END`, skipping
@@ -210,8 +214,8 @@ already-run 2026 edition, so this is the default path, not an edge. Every result
 season only when the cutoff's own has too little — there is no `historical_year` any more.
 `_build_tool_args` is the result cache's key, and `as_of` is its only date component (ADR-0003, as
 amended). `get_race_weather` and `search_f1_news` cannot be cut off, so `UPCOMING_ONLY_TOOLS` are
-dropped from a past race's plan right after the planner, before `tool_plan` is announced. Both
-prompts get the resolved race as an authoritative block (`race_context`), so the model writes
+dropped from a past race's plan by the planner, before `tool_plan` is announced. The
+synthesizer's prompt gets the resolved race as an authoritative block (`race_context`), so the model writes
 about the circuit the race is at rather than the one its name suggests. The band's "Pre-race
 briefing as of …" line has a slot rendered from the shell on, because it lands above a loader
 already on screen.
@@ -231,19 +235,15 @@ tools' existing return shapes), and `circuit_winners.py` (the backend's one read
 **Tools never raise.** Every `@tool` returns `{"error": "..."}` on failure. The agent is built to
 continue on partial data — preserve this or the pipeline loses its degradation behaviour.
 
-**The planner and the synthesizer degrade differently, on purpose.** `planner_node` catches
-every LLM failure but one — a per-minute 429 above all — and falls back to `DEFAULT_TOOLS`, because
-the planner only chooses which tools to run and the pipeline works without it. The one is a spent
-Gemini day, which raises `DailyQuotaExhaustedError`: the synthesizer calls the same model on the
-same project and cannot succeed, so a default plan would only spend OpenF1 requests and a Tavily
-credit on a briefing nobody can write. langchain wraps the planner's `ClientError` in its own
-`ChatGoogleGenerativeAIError` (the stream raises it bare), which is why `daily_quota_error` walks
-the cause chain. The planner's two
-failure paths log differently on purpose ("LLM call failed" vs "failed to parse response") —
-one means the model was never reached, the other that it returned something unusable. It asks
-for `PLANNER_THINKING_LEVEL` (`low`): gemini-3.6-flash thinks before its first byte, that wait
-runs into the 15s read timeout (one attempt timed out at 15.04s, its retry answered in ~4.5s), and
-picking names off a list needs no more. The synthesizer keeps the default thinking, for the prose.
+**The planner makes no Gemini call ([ADR-0006](docs/adr/0006-drop-the-llm-planner.md)).** The node
+still exists, so the stream keeps its "planning" step and its `tool_plan` event, but it returns
+`BRIEFING_TOOLS` less what does not apply to the race. An LLM used to pick from that list; on
+2026-12-17 both of its 15s attempts timed out in every run and it fell back to the same list 31s
+in, leaving the synthesizer too little of the deadline. The synthesizer is the run's one Gemini
+call and keeps the model's default thinking, for the prose. `get_recent_race_results` is
+registered but in no plan: only the LLM ever chose it. `daily_quota_error` still walks the cause
+chain, because langchain wraps an `.invoke()`'s `ClientError` in its own
+`ChatGoogleGenerativeAIError` (the stream raises it bare).
 
 `synthesizer_node` degrades only once it has prose: a stream that dies after at least one chunk
 returns the partial briefing with `briefing_truncated: True` and `current_step: "complete"`,
@@ -256,18 +256,16 @@ bare `except` around an LLM call followed by a "complete" step is deliberate and
 sight — read [ADR-0002](docs/adr/0002-serve-truncated-briefings.md) before changing it.
 
 **Read `response.text`, never `response.content`.** Gemini 3 returns `.content` as a *list of
-content blocks*, not a string. Using `.content` fails in two ways that both look like something
-else: the planner's parse raises inside its `try` and silently degrades to `DEFAULT_TOOLS`
-forever (a planner that appears to work and never runs), and the synthesizer hands the API a
-list where a Briefing string is expected. `make_llm()` in `tests/factories.py` deliberately
+content blocks*, not a string. Using `.content` hands the API a list where a Briefing string is
+expected — and it once made the old LLM planner's parse fail silently into its fallback forever,
+a planner that appeared to work and never ran. `make_llm()` in `tests/factories.py` deliberately
 models this — its fake `.content` is a block list — so the tests fail if anyone reverts to it.
 
 **The LLM client is built at module scope** in `agent/graph.py`, so importing the graph without
 `GOOGLE_API_KEY` set fails at *import* time, not call time. `tests/conftest.py` seeds the key
-before any app module loads; that ordering is load-bearing. Both nodes share that one client, so
-a per-node setting is a call-time kwarg — the planner's `thinking_level="low"` is
-`llm.invoke(messages, thinking_level=...)`, the synthesizer's timeout and attempt count
-`llm.stream(messages, timeout=..., max_retries=...)`. A second client or a module-level
+before any app module loads; that ordering is load-bearing. A per-call setting is a call-time
+kwarg — the synthesizer's read timeout is `llm.stream(messages, timeout=...)`, because it depends
+on the run's budget. A second client or a module-level
 `llm.bind(...)` would capture the real client at import and slip past every test's
 `graph_module.llm` fake.
 
@@ -671,7 +669,7 @@ cost-guard refusal, the deadline, an error, a stream cut before any prose, an un
 `/briefing` offers the race's saved example, and `/briefing?example=<id>` shows one through the
 same card under a permanent "not a live briefing" label. Every file in
 `frontend/data/briefing-examples/` comes from `backend/scripts/capture_briefing_example.py`, which
-runs the real graph the way the SSE route does (two Gemini requests each, against the shared
+runs the real graph the way the SSE route does (one Gemini request each, against the shared
 free-tier 20 a day), keeps the minimal tool data the checks read as `evidence`, and rebuilds
 `index.json` from the files on every write. The prose is the model's: an example that fails a check
 is recaptured, at most twice, or dropped. `tests/briefing-example-checks.test.ts` recomputes every

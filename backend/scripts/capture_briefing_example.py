@@ -9,8 +9,8 @@ them:
 
 It runs the real graph the way ``/api/briefing/stream`` does — the same initial state, the same
 two stream modes, a ``RunBudget`` with the route's deadline — and keeps, beside the prose, the
-minimal tool data the checks in ``briefing_checks.py`` need (``evidence``). Each run spends two
-Gemini requests, so mind the daily quota.
+minimal tool data the checks in ``briefing_checks.py`` need (``evidence``). Each run spends one
+Gemini request, so mind the daily quota.
 
 An example that fails a check is **never** written to ``frontend/data/briefing-examples/``, and
 captured prose is never edited: recapture it, or drop the race. ``--reject-dir`` keeps a failed
@@ -637,7 +637,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reject-dir", type=Path, default=None)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
-    # The planner's choice and the fan-out's tally, so a degraded run is visible.
+    # The plan and the fan-out's tally, so a degraded run is visible.
     logging.getLogger("agent.graph").setLevel(logging.INFO)
 
     if args.recheck:

@@ -41,8 +41,8 @@ class DailyQuotaExhaustedError(Exception):
 def daily_quota_error(exc: BaseException) -> DailyQuotaExhaustedError | None:
     """The spent-day error ``exc`` amounts to, or ``None`` when it is any other failure.
 
-    Walks the cause chain because langchain re-raises the planner's ``ClientError`` as its own
-    ``ChatGoogleGenerativeAIError``, while the synthesizer's stream raises it bare.
+    Walks the cause chain because langchain re-raises an ``.invoke()``'s ``ClientError`` as its
+    own ``ChatGoogleGenerativeAIError``, while the synthesizer's stream raises it bare.
     """
     seen: set[int] = set()
     current: BaseException | None = exc

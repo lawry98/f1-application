@@ -58,3 +58,8 @@ there is nothing to degrade *to*.
 > streams, and a stream that dies *after producing prose* returns that prose marked truncated
 > rather than failing. The reasoning above still holds for the case it was written about — a
 > failure before any prose still raises, because there is still nothing to degrade to.
+
+## Amended 2026-12-17: one LLM call per briefing
+
+[ADR-0006](0006-drop-the-llm-planner.md) removed the planner's Gemini call, so a briefing now costs
+one request, not two. The planner fallback described above went with it.

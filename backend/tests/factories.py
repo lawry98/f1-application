@@ -106,7 +106,7 @@ def make_tool(name: str, result: dict[str, Any] | None = None, raises: Exception
     surface worth doubling.
 
     Args:
-        name: Value for ``.name``; must match the task string the planner emits.
+        name: Value for ``.name``; must match the task string the plan names.
         result: Payload ``.invoke()`` returns.
         raises: If given, ``.invoke()`` raises this instead.
     """
@@ -135,8 +135,8 @@ def make_llm(
 ):
     """Build a stand-in for the module-level ``ChatGoogleGenerativeAI`` client.
 
-    The planner calls ``.invoke(messages, **kwargs)``; the synthesizer calls
-    ``.stream(messages, **kwargs)``. Both read ``.text`` off what they get back.
+    ``.invoke(messages, **kwargs)`` and ``.stream(messages, **kwargs)`` both work; the
+    synthesizer, the only caller, streams. It reads ``.text`` off each chunk.
 
     ``.content`` is modelled the way Gemini 3 actually returns it — a *list of content
     blocks*, not a string — while ``.text`` flattens to the string the graph wants. Keeping

@@ -227,35 +227,26 @@ def test_fly_toml_counts_the_briefing_day_in_geminis_reset_zone(reload_config, c
     assert "BRIEFING_DAY_TZ" not in caplog.text
 
 
-def test_the_worst_case_llm_budget_fits_inside_the_default_deadline():
+def test_a_fanout_that_runs_to_its_cap_still_leaves_the_synthesizer_a_worthwhile_read():
     """The arithmetic in config.py's LLM comment, kept honest.
 
-    Every attempt of each LLM call timing out, with tenacity's worst backoff before each retry,
-    plus the tool fan-out's own cap, must still end before the default deadline. The planner
-    and the synthesizer are summed separately because each has its own timeout and attempt
-    count. Raising either without revisiting the deadline fails here.
+    The synthesizer reads for whatever the run has left, so it cannot outlast the default
+    deadline whatever the other stages take. What can go wrong is arriving there with too
+    little left: a fan-out that runs to its own cap must still leave the shortest read worth
+    asking Gemini for. Raising the cap without revisiting the deadline fails here.
     """
     from config import (
         LLM_MAX_ATTEMPTS,
-        LLM_RETRY_BACKOFF_MAX_SECONDS,
-        LLM_TIMEOUT_SECONDS,
-        SYNTHESIZER_MAX_ATTEMPTS,
-        SYNTHESIZER_TIMEOUT_SECONDS,
+        SYNTHESIZER_MIN_READ_SECONDS,
+        SYNTHESIZER_RETRY_WAIT_SECONDS,
         TOOL_FANOUT_TIMEOUT_SECONDS,
     )
 
-    def every_attempt_timing_out(attempts: int, timeout: float) -> float:
-        return attempts * timeout + (attempts - 1) * LLM_RETRY_BACKOFF_MAX_SECONDS
-
-    planner = every_attempt_timing_out(LLM_MAX_ATTEMPTS, LLM_TIMEOUT_SECONDS)
-    synthesizer_first_chunk = every_attempt_timing_out(
-        SYNTHESIZER_MAX_ATTEMPTS, SYNTHESIZER_TIMEOUT_SECONDS
-    )
-
-    assert planner + TOOL_FANOUT_TIMEOUT_SECONDS + synthesizer_first_chunk <= 90
-    # "At most two retries" — the attempt count includes the first request.
-    assert 1 <= LLM_MAX_ATTEMPTS <= 3
-    assert 1 <= SYNTHESIZER_MAX_ATTEMPTS <= 3
+    assert TOOL_FANOUT_TIMEOUT_SECONDS + SYNTHESIZER_MIN_READ_SECONDS <= 90
+    # A fan-out that finishes in its normal ~5-15s leaves room for a 503's retry as well.
+    assert 15 + SYNTHESIZER_RETRY_WAIT_SECONDS + 2 * SYNTHESIZER_MIN_READ_SECONDS <= 90
+    # One attempt: the SDK's retry repeats a ReadTimeout and cannot be held to the deadline.
+    assert LLM_MAX_ATTEMPTS == 1
 
 
 # ── The "is this key real?" predicate ────────────────────────────────────────

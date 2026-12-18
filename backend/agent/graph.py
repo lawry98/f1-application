@@ -17,7 +17,7 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, StateGraph
 
 from agent.budget import BriefingStoppedError, RunBudget, budget_from
-from agent.prompts import DEFAULT_TOOLS, PLANNER_PROMPT, SYNTHESIZER_PROMPT
+from agent.prompts import BRIEFING_TOOLS, SYNTHESIZER_PROMPT
 from agent.quota import daily_quota_error
 from agent.state import AgentState, RaceInfo, ToolResult
 from config import (
@@ -26,11 +26,8 @@ from config import (
     GOOGLE_API_KEY,
     LLM_MAX_ATTEMPTS,
     LLM_MODEL,
-    LLM_TIMEOUT_SECONDS,
-    PLANNER_THINKING_LEVEL,
-    SYNTHESIZER_MAX_ATTEMPTS,
+    SYNTHESIZER_MIN_READ_SECONDS,
     SYNTHESIZER_RETRY_WAIT_SECONDS,
-    SYNTHESIZER_TIMEOUT_SECONDS,
     TOOL_FANOUT_TIMEOUT_SECONDS,
 )
 from tools.circuit_winners import circuit_coordinates
@@ -87,7 +84,7 @@ CACHEABLE_TOOLS = frozenset(
 
 # A race that has been run is briefed as of its first session (ADR-0004). A forecast for
 # that weekend, or today's news about it, would reach past the cutoff — so these are
-# dropped from the plan whatever the planner chose, before the plan is announced.
+# dropped from the plan before it is announced.
 UPCOMING_ONLY_TOOLS = frozenset({"get_race_weather", "search_f1_news"})
 
 _result_cache_lock = threading.Lock()
@@ -102,14 +99,14 @@ def clear_result_cache() -> None:
 
 # No temperature argument — gemini-3.6-flash uses fixed sampling defaults and ignores one.
 # See the note in config.py, which also carries the timeout arithmetic. `max_retries` is the
-# SDK's attempt count, first request included, not a count of retries. Both are the planner's;
-# the synthesizer passes its own per call. The header overrides the `X-Server-Timeout:
-# ceil(timeout)` the SDK would otherwise send, which Gemini enforces on the whole request; the
-# SDK checks for it with exactly this capitalisation.
+# SDK's attempt count, first request included, not a count of retries. The timeout is only a
+# bound for a call that passes none: the synthesizer passes the run's remaining time. The header
+# overrides the `X-Server-Timeout: ceil(timeout)` the SDK would otherwise send, which Gemini
+# enforces on the whole request; the SDK checks for it with exactly this capitalisation.
 llm = ChatGoogleGenerativeAI(
     model=LLM_MODEL,
     api_key=GOOGLE_API_KEY,
-    timeout=LLM_TIMEOUT_SECONDS,
+    timeout=BRIEFING_DEADLINE_SECONDS,
     max_retries=LLM_MAX_ATTEMPTS,
     additional_headers={"X-Server-Timeout": str(BRIEFING_DEADLINE_SECONDS)},
 )
@@ -171,7 +168,7 @@ def _utc_minute(iso: str) -> str:
 
 
 def race_context(race_info: RaceInfo) -> str:
-    """The resolved race as an authoritative block, for the planner and the synthesizer alike.
+    """The resolved race as an authoritative block, for the synthesizer's prompt.
 
     Without it the synthesizer had only "Bahrain Grand Prix 2026" and described the track that
     name brought to mind — Sakhir — when the race is at Sepang. Every field is the resolver's;
@@ -210,75 +207,15 @@ def _applicable(tasks: list[str], race_info: RaceInfo) -> list[str]:
     return [task for task in tasks if task not in UPCOMING_ONLY_TOOLS]
 
 
-def planner_node(state: AgentState, config: RunnableConfig | None = None) -> dict[str, Any]:
-    """Select which tools to run based on resolved race info."""
-    race_info = state["race_info"]
+def planner_node(state: AgentState) -> dict[str, Any]:
+    """The tools to run for the resolved race: every briefing tool that applies to it.
 
-    budget = budget_from(config)
-    if budget.stopped():
-        # Nobody is waiting for this plan, so it is not worth a Gemini call. The defaults keep
-        # the step's contract; the fan-out and the synthesizer stop on the same check.
-        logger.info("Planner skipped, run already stopped (%s)", budget.stop_reason())
-        return {"tasks": _applicable(DEFAULT_TOOLS, race_info), "current_step": "gathering"}
-
-    prompt = PLANNER_PROMPT.format(race_context=race_context(race_info))
-
-    messages = [
-        SystemMessage(content=prompt),
-        HumanMessage(content=f"Select tools for {race_info['name']} {race_info['year']}"),
-    ]
-
-    try:
-        # Per call, not on the client: the synthesizer shares it and keeps the default thinking.
-        # See the note in config.py.
-        response = llm.invoke(messages, thinking_level=PLANNER_THINKING_LEVEL)
-    except Exception as exc:
-        # The one failure that does not degrade: with the day's quota spent the synthesizer,
-        # on the same model and project, cannot succeed either, so a default plan would only
-        # gather data — OpenF1 requests, a paid news search — for a briefing nobody can write.
-        spent = daily_quota_error(exc)
-        if spent is not None:
-            logger.warning("Planner found Gemini's daily quota spent; ending the run")
-            raise spent from exc
-        # Broad on purpose, and deliberately separate from the parse block below. Any other
-        # transport or API failure — a per-minute 429 above all — should degrade to the
-        # default tools rather than take the whole briefing down with an HTTP 500. The
-        # planner is an optimisation; the pipeline works without it.
-        logger.warning(
-            "Planner LLM call failed (%s: %s); falling back to default tools",
-            type(exc).__name__,
-            exc,
-        )
-        return {"tasks": _applicable(DEFAULT_TOOLS, race_info), "current_step": "gathering"}
-
-    try:
-        # `.text`, not `.content`: Gemini 3 returns content as a list of blocks, so
-        # `.content` is a list here rather than a str. `.text` flattens to the string
-        # for every provider and content shape.
-        content = response.text
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-
-        tasks = json.loads(content.strip())
-        if isinstance(tasks, list) and all(isinstance(t, str) for t in tasks):
-            # A repeated name isn't harmless: tool_executor_node would submit it twice
-            # (a wasted, sometimes paid, call for something like search_f1_news), emit two
-            # tool_result events for one name, and collide two chips in the loading
-            # panel's footer, whose result lookup is keyed by tool name. dict.fromkeys
-            # dedupes while keeping first-appearance order — the plan's order is now the
-            # order the footer renders in, and a set would shuffle it between runs.
-            tasks = _applicable(list(dict.fromkeys(tasks)), race_info)
-            logger.info("Planner selected %d tools: %s", len(tasks), tasks)
-            return {"tasks": tasks, "current_step": "gathering"}
-    except (json.JSONDecodeError, AttributeError, TypeError, IndexError):
-        # Deliberately narrow. A bare `except Exception` here once hid a genuine type
-        # error behind the default-tools fallback, which looks like a working planner.
-        pass
-
-    logger.warning("Planner failed to parse response; falling back to default tools")
-    return {"tasks": _applicable(DEFAULT_TOOLS, race_info), "current_step": "gathering"}
+    No Gemini call: an LLM used to choose from the list, and ADR-0006 says why it no longer
+    does. The node stays so the stream keeps its "planning" step and its tool_plan event.
+    """
+    tasks = _applicable(BRIEFING_TOOLS, state["race_info"])
+    logger.info("Planned %d tools: %s", len(tasks), tasks)
+    return {"tasks": tasks, "current_step": "gathering"}
 
 
 def _centroid(track_id: str | None) -> dict[str, float] | None:
@@ -333,7 +270,7 @@ def _build_tool_args(task_name: str, race_info: dict) -> dict[str, Any] | None:
             "sessions": race_info["sessions"],
         }
     if task_name == "get_driver_form":
-        # Every driver on the grid; the planner prompt advertises this window.
+        # Every driver on the grid, over their last five Grands Prix.
         return {"as_of": as_of, "num_races": 5}
     if task_name == "get_recent_race_results":
         return {"track_id": race_info["track_id"], "as_of": as_of}
@@ -533,22 +470,36 @@ def tool_executor_node(state: AgentState, config: RunnableConfig | None = None) 
     return {"tool_results": tool_results, "current_step": "synthesizing"}
 
 
+# The shortest read the synthesizer asks for. langchain sends the timeout in whole milliseconds
+# and google-genai reads 0 as no timeout at all, so a run with under a millisecond left would
+# otherwise wait on Gemini for ever. A second past a deadline is the most this can cost.
+MIN_READ_SECONDS = 1.0
+
+
+def _read_seconds(budget: RunBudget) -> float:
+    """How long to wait on any one read from Gemini: whatever the run has left.
+
+    A run handed no budget has an infinite one, so the deadline bounds it instead.
+    """
+    return max(MIN_READ_SECONDS, min(budget.remaining(), BRIEFING_DEADLINE_SECONDS))
+
+
 def _synthesis_stream(messages: list[BaseMessage], budget: RunBudget) -> Iterator[Any]:
     """The synthesizer's chunks, asking again once if Gemini answers 503 before the first.
 
-    The SDK makes one attempt (see config.py): its retry would repeat a ReadTimeout too, and it
-    cannot be held to the run's deadline. A 503 "high demand" comes back in seconds, so this
-    one retry is taken only while the wait and a whole read still fit the run, which keeps it
-    out of config.py's worst case. Narrow on purpose, unlike the node's truncation catch: an
-    error it does not recognise ends the run as if there were no retry.
+    Each attempt reads for the rest of the run (see config.py): Gemini's first chunk has taken
+    from 9s to over 30s, and a fixed read gave up on runs with time still to spend. The SDK
+    makes one attempt: its retry would repeat a ReadTimeout too, and it cannot be held to the
+    run's deadline. A 503 "high demand" comes back in seconds, so this one retry is taken only
+    while the wait still leaves SYNTHESIZER_MIN_READ_SECONDS. Narrow on purpose, unlike the
+    node's truncation catch: an error it does not recognise ends the run as if there were no
+    retry.
 
     Only before the first chunk: after it the reader has prose on screen, and a second stream
     would write the briefing again behind it, so a failure there is ADR-0002's truncation.
     """
     for attempt in (1, 2):
-        stream = llm.stream(
-            messages, timeout=SYNTHESIZER_TIMEOUT_SECONDS, max_retries=SYNTHESIZER_MAX_ATTEMPTS
-        )
+        stream = llm.stream(messages, timeout=_read_seconds(budget))
         opened = False
         try:
             for chunk in stream:
@@ -559,12 +510,12 @@ def _synthesis_stream(messages: list[BaseMessage], budget: RunBudget) -> Iterato
             if opened or attempt == 2 or exc.code != 503:
                 raise
             left = budget.remaining()
-            if left < SYNTHESIZER_RETRY_WAIT_SECONDS + SYNTHESIZER_TIMEOUT_SECONDS:
+            if left < SYNTHESIZER_RETRY_WAIT_SECONDS + SYNTHESIZER_MIN_READ_SECONDS:
                 logger.warning(
                     "Synthesizer got a 503 before its first chunk with %.1fs left, too little "
                     "for another %.0fs read; not retrying",
                     left,
-                    SYNTHESIZER_TIMEOUT_SECONDS,
+                    SYNTHESIZER_MIN_READ_SECONDS,
                 )
                 raise
             logger.warning(
@@ -630,8 +581,8 @@ def synthesizer_node(state: AgentState, config: RunnableConfig | None = None) ->
     stopped = False
     try:
         for chunk in stream:
-            # `.text` rather than `.content` — see the note in planner_node. A Briefing is
-            # a string; `.content` would hand the API a list of Gemini content blocks.
+            # `.text`, not `.content`: Gemini 3 returns content as a list of blocks, and a
+            # Briefing is a string. `.text` flattens to it for every content shape.
             text = chunk.text
             chunks.append(text)
             writer({"kind": "briefing_delta", "content": text})
@@ -647,8 +598,7 @@ def synthesizer_node(state: AgentState, config: RunnableConfig | None = None) ->
         # an error; with none there is no briefing to deliver, so the failure travels.
         # The step stays "complete" on purpose — see ADR-0002 before "fixing" this.
         #
-        # Broad on purpose, like the planner's transport block above and unlike its parse
-        # block: any provider failure should truncate. Enumerating provider exception
+        # Broad on purpose: any provider failure should truncate. Enumerating provider exception
         # types is the classify-by-exception-type approach the error-sanitising work
         # rejected — a new upstream library would quietly stop being handled.
         #

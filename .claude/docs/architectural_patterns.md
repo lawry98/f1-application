@@ -49,7 +49,7 @@ The other files in `tools/` (`race_resolver.py`, `schedule_cache.py`, `fastf1_he
 - Tool names must match keys in the `tool_map` dispatch built in `tool_executor_node` (`backend/agent/graph.py`)
 - Each tool's invocation arguments are hardcoded per-tool in `_invoke_tool` (`backend/agent/graph.py`)
 
-**Adding a new tool**: Create the `@tool` function in the appropriate tools file, add it to the `all_tools` list at the top of `graph.py`, add its dispatch case in `_invoke_tool`, and list it in `PLANNER_PROMPT` (and `DEFAULT_TOOLS` if it should run when the planner's response is unparseable). The planner selects tools by string name, so the prompt string, the dispatch string, and the tool's `.name` must all match.
+**Adding a new tool**: Create the `@tool` function in the appropriate tools file, add it to the `all_tools` list at the top of `graph.py`, add its dispatch case in `_invoke_tool`, and add it to `BRIEFING_TOOLS` in `agent/prompts.py` (and to `UPCOMING_ONLY_TOOLS` if a past race must not run it). The plan names tools by string, so the list entry, the dispatch string, and the tool's `.name` must all match. There is no LLM planner (ADR-0006).
 
 ## 4. Error-as-Value Pattern (Tools)
 
@@ -101,7 +101,7 @@ progress UI decorative. A change here that reintroduces buffering will pass ever
 **SSE event schema**:
 - `status` -> `{step: string, message: string}`
 - `race_info` -> `RaceInfo` fields
-- `tool_plan` -> `{tools: string[]}` (the planner's chosen tools, announced right after the
+- `tool_plan` -> `{tools: string[]}` (the planned tools, announced right after the
   planning `status` and before the `gathering` one, so the frontend knows the full set it is
   waiting on rather than discovering it one `tool_result` at a time)
 - `tool_result` -> `{tool: string, success: boolean, cached: boolean}` (one per tool, emitted from
@@ -165,10 +165,9 @@ The streaming endpoint has no `response_model`, since it returns an `EventSource
 
 ## 10. Prompt Template with Variable Injection
 
-Both LLM prompts in `backend/agent/prompts.py` use Python `str.format`-style `{variable}` placeholders:
+The one LLM prompt in `backend/agent/prompts.py` uses Python `str.format`-style `{variable}` placeholders:
 
-- `PLANNER_PROMPT`: receives `{race_context}` — the resolved race rendered by `race_context()` in `agent/graph.py` — and returns **only a JSON array of tool names**. It does not resolve races and contains no race-name mapping.
-- `SYNTHESIZER_PROMPT`: takes the same `{race_context}` and `{tool_results}` (JSON-serialized ToolResults), returns the markdown briefing in six fixed sections. Its rules: describe only the circuit in the context, write a past race as of its cutoff without its result, name each result's season, and give a failed or not-applicable source one line in its section.
-- `DEFAULT_TOOLS`: the planner's fallback tool list, used when the LLM response fails to parse as a JSON string array.
+- `SYNTHESIZER_PROMPT`: takes `{race_context}` — the resolved race rendered by `race_context()` in `agent/graph.py` — and `{tool_results}` (JSON-serialized ToolResults), returns the markdown briefing in six fixed sections. Its rules: describe only the circuit in the context, write a past race as of its cutoff without its result, name each result's season, and give a failed or not-applicable source one line in its section.
+- `BRIEFING_TOOLS`: the tools every briefing runs, in order; the planner node drops the upcoming-only ones for a past race. Not a prompt — there is no LLM planner (ADR-0006).
 
 Race-name resolution is deterministic, not prompted: the `ALIASES` dict in `backend/tools/race_resolver.py` maps common names ("monaco", "spa", …) to official event names. When adding new races or name aliases, update `ALIASES` — not the prompts.

@@ -94,8 +94,8 @@ const MIN_CONTRAST = 4.5;
  * The list is spelled out here, and not derived from `TOOL_LABELS` itself, because a map
  * checked against its own keys cannot fail. `get_championship_standings` shipped unmapped for a
  * whole phase precisely because the only check was "the ones we remembered to write down": it
- * is in `DEFAULT_TOOLS` in `backend/agent/prompts.py`, so it runs on *every* briefing whose
- * planner falls back, and it rendered as `get championship standings` beside `Driver form`.
+ * is in `BRIEFING_TOOLS` in `backend/agent/prompts.py`, so it runs on *every* briefing, and it
+ * rendered as `get championship standings` beside `Driver form`.
  */
 const BACKEND_TOOL_IDS = [
   // backend/tools/fastf1_tools.py

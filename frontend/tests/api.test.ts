@@ -110,11 +110,22 @@ describe.each(CHUNK_SIZES)('streamBriefing (reader chunk size %i)', (chunkSize) 
   });
 
   it('ends a run Gemini’s spent day stopped on a daily-cap error with its wait and limit', async () => {
-    // `quota-exhausted.sse` is a run whose planner met a spent daily quota. The error event
-    // carries the same body a refusal at admission sends, so the page can show the same notice.
+    // `quota-exhausted.sse` is a run whose synthesizer met a spent daily quota after the tools
+    // ran. The error event carries the same body a refusal at admission sends, so the page can
+    // show the same notice.
     const events = await collect('quota-exhausted.sse', chunkSize);
 
-    expect(events.map((e) => e.type)).toEqual(['status', 'race_info', 'status', 'error']);
+    expect(events.map((e) => e.type)).toEqual([
+      'status',
+      'race_info',
+      'status',
+      'tool_plan',
+      'status',
+      'tool_result',
+      'tool_result',
+      'status',
+      'error',
+    ]);
     expect(events.at(-1)).toEqual({
       type: 'error',
       data: {
@@ -346,7 +357,9 @@ describe('streamBriefing refusals', () => {
   });
 
   it('prefers the header to a body whose wait is not a number', async () => {
-    const err = await refusalOf(refusal(429, { code: 'rate_limited', retry_after_seconds: 'soon' }, '30'));
+    const err = await refusalOf(
+      refusal(429, { code: 'rate_limited', retry_after_seconds: 'soon' }, '30'),
+    );
 
     expect(err.retryAfterSeconds).toBe(30);
     expect(err.limit).toBeNull();
